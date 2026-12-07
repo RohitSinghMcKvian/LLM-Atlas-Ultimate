@@ -16,7 +16,10 @@ import {
   PanelLeftClose,
   PanelRight,
   PanelRightClose,
+  FolderOpen,
+  Download,
 } from "lucide-react";
+import { ImportDialog } from "@/components/code/import-dialog";
 import { CodeEditor } from "@/components/code/editor";
 import { FileTree } from "@/components/code/file-tree";
 import { Terminal } from "@/components/code/terminal";
@@ -119,6 +122,18 @@ export function CodeClient() {
   const [view, setView] = React.useState<"editor" | "changes" | "preview">("editor");
   const [previewNonce, setPreviewNonce] = React.useState(0);
   const [agentOpen, setAgentOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
+  const exportZip = useCodeStore((s) => s.exportZip);
+  const downloadWorkspace = React.useCallback(async () => {
+    const blob = await exportZip();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "atlas-workspace.zip";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }, [exportZip]);
   const isolationDecided = useCrossOriginIsolationReload();
 
   // ── Resizable frames ────────────────────────────────────────────────────────
@@ -337,6 +352,26 @@ export function CodeClient() {
               </Button>
             )}
             <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setImportOpen(true)}
+              disabled={status !== "ready" && status !== "fallback"}
+              title="Open a GitHub repository or a folder"
+            >
+              <FolderOpen className="size-4" />
+              <span className="hidden sm:inline">Open</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={downloadWorkspace}
+              disabled={status !== "ready" && status !== "fallback"}
+              title="Download workspace as .zip"
+              aria-label="Download workspace as .zip"
+            >
+              <Download className="size-4" />
+            </Button>
+            <Button
               variant={view === "changes" ? "secondary" : "ghost"}
               size="sm"
               onClick={() => setView(view === "changes" ? "editor" : "changes")}
@@ -514,6 +549,7 @@ export function CodeClient() {
           </motion.div>
         )}
       </AnimatePresence>
+      <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
     </div>
   );
 }

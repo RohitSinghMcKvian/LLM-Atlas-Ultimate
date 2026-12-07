@@ -14,6 +14,7 @@ import {
 import { codeSessionsRepo, type CodeSessionMeta } from "@/lib/code/sessions";
 import { getModelById } from "@/lib/catalog";
 import { outputBudget } from "@/lib/chat/continuation";
+import { buildZip } from "@/lib/code/zip";
 import type { ChatMessage as RouterMsg } from "@/lib/router";
 import type { ChangeRecord } from "@/lib/code/tools";
 import type { TermLine } from "@/components/code/terminal";
@@ -176,6 +177,17 @@ interface CodeState {
 
   revertChange: (id: string) => Promise<void>;
   snapshot: (label: string) => Promise<void>;
+  /**
+   * Write imported files into the workspace behind a checkpoint. "replace"
+   * first removes the current text files (the checkpoint can bring them back).
+   */
+  importFiles: (
+    files: { path: string; content: string }[],
+    summary: string,
+    mode: "replace" | "merge",
+  ) => Promise<{ written: number; failed: number }>;
+  /** Every text file in the workspace as a .zip. */
+  exportZip: () => Promise<Blob | null>;
   restoreCheckpoint: (id: string) => Promise<void>;
 }
 
@@ -1207,6 +1219,52 @@ export const useCodeStore = create<CodeState>()(
             if (change.before === null) set({ activePath: null, buffer: "", savedBuffer: "" });
             else set({ buffer: change.before, savedBuffer: change.before });
           }
+        },
+
+        async importFiles(files, summary, mode) {
+          const w = await ensureWs();
+          if (!w) return { written: 0, failed: files.length };
+          await get().snapshot(mode === "replace" ? "before import (replace)" : "before import");
+          if (mode === "replace") {
+            for (const e of await w.listFiles()) {
+              if (isTextPath(e.path)) await w.deleteFile(e.path).catch(() => {});
+            }
+          }
+          let written = 0;
+          let failed = 0;
+          for (const f of files) {
+            try {
+              await w.writeFile(f.path, f.content);
+              written += 1;
+            } catch {
+              failed += 1;
+            }
+          }
+          appendTerminal(`[import] ${summary}${failed ? ` ${failed} could not be written.` : ""}\n`);
+          if (files.some((f) => f.path === "package.json") && w.kind === "webcontainer") {
+            appendTerminal(`[import] Run "npm install" before running scripts.\n`);
+          }
+          set({ changes: [], changedMap: {}, activePath: null, buffer: "", savedBuffer: "" });
+          await get().refreshTree();
+          const readme = files.find((f) => /^readme\.md$/i.test(f.path))?.path ?? files[0]?.path;
+          if (readme) await get().selectFile(readme);
+          return { written, failed };
+        },
+
+        async exportZip() {
+          const w = await ensureWs();
+          if (!w) return null;
+          const files: { path: string; content: string }[] = [];
+          for (const e of await w.listFiles()) {
+            if (!isTextPath(e.path)) continue;
+            try {
+              files.push({ path: e.path, content: await w.readFile(e.path) });
+            } catch {
+              /* skip unreadable */
+            }
+          }
+          const bytes = buildZip(files);
+          return new Blob([bytes.buffer as ArrayBuffer], { type: "application/zip" });
         },
 
         async snapshot(label) {

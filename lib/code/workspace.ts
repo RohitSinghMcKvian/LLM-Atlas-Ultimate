@@ -12,6 +12,8 @@
 // Everything is capped and truncated defensively: agent tool results feed
 // straight back into model context.
 
+import { isSnapshotText } from "@/lib/github/snapshot";
+
 export interface FileEntry {
   path: string;
   size: number;
@@ -57,7 +59,9 @@ const TEXT_EXT = new Set([
 export function isTextPath(path: string): boolean {
   const base = path.split("/").pop() ?? "";
   const ext = base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
-  return ext === "" || TEXT_EXT.has(ext);
+  // isSnapshotText covers the source languages a GitHub import brings in
+  // (.go, .rs, .java, …) so an imported file is readable by the agent too.
+  return ext === "" || TEXT_EXT.has(ext) || isSnapshotText(path);
 }
 
 export const MAX_FILE_BYTES = 400_000;
@@ -298,6 +302,25 @@ declare global {
   var __atlasWorkspace: Promise<WorkspaceBoot> | undefined;
 }
 
+export const BOOT_TIMEOUT_MS = 30_000;
+
+/** Reject after `ms` if `p` hasn't settled. Exported for tests. */
+export function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 async function bootInner(): Promise<WorkspaceBoot> {
   if (typeof window === "undefined")
     throw new Error("workspace is browser-only");
@@ -311,7 +334,11 @@ async function bootInner(): Promise<WorkspaceBoot> {
 
   try {
     const { WebContainer } = await import("@webcontainer/api");
-    const wc = await WebContainer.boot();
+    // WebContainer.boot() loads its runtime from stackblitz.com. When that host
+    // is blocked (corporate proxy, ad/privacy blockers) the promise never
+    // settles, and /code sat on "booting…" forever with no file tools at all.
+    // Give up after BOOT_TIMEOUT_MS and fall back to the in-memory FS instead.
+    const wc = await withTimeout(WebContainer.boot(), BOOT_TIMEOUT_MS, "timed out reaching the WebContainer runtime");
     await wc.mount(toFsTree(STARTER_FILES));
     return { workspace: new WebContainerWorkspace(wc), note: "Node (WebContainer) + jsh + Python (Pyodide)" };
   } catch (e) {
