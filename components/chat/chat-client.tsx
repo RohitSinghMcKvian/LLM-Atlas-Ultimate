@@ -13,25 +13,14 @@ import {
   Settings2,
   Package,
   Download,
-  Activity,
   PanelLeft,
   PanelLeftClose,
   Layers,
   AlertCircle,
-  Hammer,
-  MessageSquare,
-  Table2,
-  Telescope,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { AtlasMark } from "@/components/brand/logo";
 import { Button } from "@/components/ui/button";
 import { ResizeHandle } from "@/components/ui/resizable";
-import {
-  Tooltip,
-  TooltipTrigger,
-  TooltipContent,
-} from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -54,31 +43,21 @@ import {
   type ArtifactFile,
 } from "@/components/chat/artifact-panel";
 
-/** A run that has not started. Shared by the initial state and every reset. */
-const EMPTY_RUN_METERS = {
-  rounds: 0,
-  maxRounds: 0,
-  spentUsd: 0,
-  maxUsd: 0,
-  /** Characters on the wire this round, after trimming. 0 between turns. */
-  contextChars: 0,
-  summary: undefined as string | undefined,
-};
-
-/** One file's persisted history, plus the record that owns its storage namespace. */
-interface StoredFile {
-  path: string;
-  record: ArtifactRecord;
-  versions: Artifact[];
-}
 import { SettingsDialog } from "@/components/chat/settings-dialog";
 import { MemoryDialog } from "@/components/chat/memory-dialog";
 import { ProjectsDialog } from "@/components/chat/projects-dialog";
 import { HistoryRail } from "@/components/chat/history-rail";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { Composer } from "@/components/chat/composer";
+import { EmptyState, TokenHealthBadge } from "@/components/chat/chat-empty-state";
+import {
+  buildRequest,
+  editArtifactPrompt,
+  EMPTY_RUN_METERS,
+  toGeneratedAttachments,
+  type StoredFile,
+} from "@/components/chat/chat-client-helpers";
 import { getModelById, modelAccess } from "@/lib/catalog";
-import type { CatalogModel } from "@/lib/catalog/types";
 import { useUIStore } from "@/lib/store/ui-store";
 import { useKeysStore } from "@/lib/store/keys-store";
 import { useToolSupportStore } from "@/lib/store/tool-support-store";
@@ -119,22 +98,7 @@ import { ResearchProgress } from "@/components/chat/research-progress";
 import { PlanPanel } from "@/components/chat/plan-panel";
 import { PluginsDialog } from "@/components/chat/plugins-dialog";
 import { GithubDialog } from "@/components/chat/github-dialog";
-import {
-  abortPlan,
-  approvePlan,
-  createPlan,
-  declinedToPlan,
-  editStep,
-  parsePlan,
-  planPrompt,
-  rejectPlan,
-  removeStep,
-  shouldPlan,
-  stepPrompt,
-  isFinalStep,
-  type ChatPlan,
-} from "@/lib/agent/plan";
-import { runPlanSteps } from "@/lib/agent/run";
+import { useChatPlan } from "@/components/chat/use-chat-plan";
 import { resolveProjectContext } from "@/lib/chat/rag";
 import { lexicalEmbedder } from "@/lib/chat/embed";
 import { executeTool, toolDefsFor } from "@/lib/chat/tools";
@@ -189,8 +153,6 @@ import { createExecRuntime } from "@/lib/chat/exec/runtime";
 import { listBlobs, mimeForPath, writeBlob, type BlobInfo } from "@/lib/chat/files/blob-repo";
 import { callSignature, classifyRound } from "@/lib/chat/progress";
 import { trimPolicyFor, trimToolTranscript } from "@/lib/chat/transcript-trim";
-import { toRouterMessages, type RouterMsg } from "@/lib/chat/request";
-import { ACTIONS_BUDGET } from "@/lib/chat/turn-actions";
 import { detectBuildIntent, resolveAgentic } from "@/lib/chat/agentic";
 import { AutoBuildDialog } from "@/components/chat/auto-build-dialog";
 import { verifyEntryOf, type VerifyTarget } from "@/lib/chat/artifact-doc";
@@ -246,7 +208,7 @@ import { useAtlasEvent, announce } from "@/lib/atlas-events";
 import { postSSE, SSEHttpError } from "@/lib/sse-client";
 import { clamp, cn } from "@/lib/utils";
 import { buildEscalationPayload, stashEscalation } from "@/lib/chat/escalate";
-import { measureHealth, shouldSuggestSummarize, type ConversationHealth } from "@/lib/chat/health";
+import { measureHealth, shouldSuggestSummarize } from "@/lib/chat/health";
 import {
   ancestorsOf,
   applyFold,
@@ -271,65 +233,6 @@ import {
 } from "@/lib/chat/subagent";
 import { isEnabled } from "@/lib/store/flags-store";
 import type { ReasoningEffort } from "@/lib/store/settings-store";
-
-/**
- * What "Edit this artifact" sends.
- *
- * It asks for a patch rather than a rewrite. A landing page is hundreds of
- * lines; re-emitting all of them to move a heading is slow, runs into the same
- * output limit that truncates pages in the first place, and gives the model that
- * many chances to change something it was not asked to.
- */
-/**
- * Images a model returned, as attachments on its own message.
- *
- * Deterministic ids, derived from the position rather than a UUID: this runs on
- * every streamed image event, and a fresh id each time would remount the `<img>`
- * and make the picture flicker as later ones arrive.
- */
-function toGeneratedAttachments(images: { url: string; mime?: string }[]): Attachment[] {
-  return images.map((img, i) => ({
-    id: `gen-${i}`,
-    name: `image-${i + 1}.${(img.mime?.split("/")[1] ?? "png").replace("+xml", "")}`,
-    kind: "image" as const,
-    mime: img.mime || "image/png",
-    // A data URL is ~4/3 of the bytes it carries; a remote URL has no size we
-    // can know without fetching it, and fetching it is what §1.4 rules out.
-    size: img.url.startsWith("data:") ? Math.floor((img.url.length * 3) / 4) : 0,
-    dataUrl: img.url,
-    generated: true,
-  }));
-}
-
-const editArtifactPrompt = (instruction: string) =>
-  `Update the artifact: ${instruction}. Use the \`artifact\` tool with \`update\` to patch ` +
-  `just the part that changes; only fall back to \`rewrite\` if the change is too broad to patch. ` +
-  `If the build has several files, \`list\` them first and give \`path\` so you patch the right one.`;
-
-// The round cap, and every other per-turn limit, now lives in
-// `lib/chat/build-budget.ts` — build mode needs 20 rounds where ordinary chat
-// needs 4, and a single constant here could not express both. `CHAT_LIMITS`
-// holds exactly the numbers this constant used to.
-//
-// `toRouterMessages`, `searchContextBlock` and `RouterMsg` moved to
-// `lib/chat/request.ts`. They are the request, and the context meter has to
-// measure the request rather than re-derive an estimate of it — which is how the
-// meter came to count neither the search block nor the tool transcript.
-
-/** Build this turn's wire messages. One helper, so the meter can call it too. */
-function buildRequest(
-  msgs: ChatMessage[],
-  modelId: string,
-  system: string,
-  searchSources?: WebSource[],
-): RouterMsg[] {
-  return toRouterMessages(msgs, {
-    system,
-    vision: !!getModelById(modelId)?.modalities.includes("vision"),
-    searchSources,
-    actions: isEnabled("turnActions") ? ACTIONS_BUDGET : false,
-  });
-}
 
 export function ChatClient({ initialModelId }: { initialModelId?: string }) {
   const providers = useProviders();
@@ -548,9 +451,6 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
   const [connectorsOpen, setConnectorsOpen] = React.useState(false);
   const [pluginsOpen, setPluginsOpen] = React.useState(false);
   const [githubOpen, setGithubOpen] = React.useState(false);
-  // The plan for the turn in progress (§4, agentic). Null when plan mode is off
-  // or the last plan was dismissed.
-  const [plan, setPlan] = React.useState<ChatPlan | null>(null);
   // Live view of a research run. Purely informational — the run never waits on it.
   const [researchProgress, setResearchProgress] = React.useState<{
     rounds: RoundReport[];
@@ -570,10 +470,35 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
   // projectId wins.
   const [pendingProjectId, setPendingProjectId] = React.useState<string | null>(null);
   const abortRef = React.useRef<AbortController | null>(null);
-  // Read by the step loop between steps. A ref, not state, because the loop is
-  // an async function already running when Stop is pressed — a state update
-  // would not be visible to it until after the next step had started.
-  const planStopRef = React.useRef(false);
+  // The plan for the turn in progress (§4, agentic). Null when plan mode is off
+  // or the last plan was dismissed. `planStopRef` is read by the step loop
+  // between steps — a ref, not state, because the loop is an async function
+  // already running when Stop is pressed.
+  const chatPlan = useChatPlan({
+    abortRef,
+    setStreaming,
+    keyHeaders,
+    runStep: async (prompt, { verify }) => {
+      const asstId = uuid();
+      await addMessage(
+        {
+          id: asstId,
+          role: "assistant",
+          content: "",
+          model: activeModelId,
+          createdAt: Date.now(),
+        },
+        false,
+      );
+      await streamInto(asstId, activeModelId, undefined, prompt, { verify });
+      // The verdict is what actually landed in the thread, not the model's
+      // account of its own success. Deliberately NOT the verification result:
+      // failing the final step sets "the remaining steps were not run" when
+      // there are none left, which reads as a lie.
+      return { error: !!useChatStore.getState().tree.nodes[asstId]?.error };
+    },
+  });
+  const { plan, setPlan, stopRef: planStopRef, draftPlan } = chatPlan;
   // The repair phase outlives the turn that started it, so it needs its own
   // stop flag and its own controller: `abortRef` is nulled in `streamInto`'s
   // finally, which has already run by the time a repair turn is in flight.
@@ -3085,96 +3010,6 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     return { artifactChanged: changed, spentUsd, errored: false };
   }
 
-  // ── Plan mode (§4, agentic execution) ─────────────────────────────────────
-
-  /**
-   * Ask the model for a numbered plan.
-   *
-   * One plain completion with no tools offered: a plan is the model deciding
-   * what to do, and handing it tools at that point invites it to start doing it.
-   *
-   * Returns null whenever there is nothing worth approving — the model declined,
-   * the request needs only one step, the call failed, or the user stopped it.
-   * The caller then answers normally, so turning plan mode on never turns a
-   * simple question into a dead end.
-   */
-  async function draftPlan(goal: string, modelId: string): Promise<ChatPlan | null> {
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    let raw = "";
-    let failed = false;
-    setStreaming(true);
-    try {
-      for await (const ev of postSSE<WireEvent>(
-        "/api/v1/router/chat",
-        { modelId, messages: [{ role: "user", content: planPrompt(goal) }] },
-        ctrl.signal,
-        keyHeaders,
-      )) {
-        if (ev.type === "delta") raw += ev.text;
-        else if (ev.type === "error") failed = true;
-      }
-    } catch {
-      failed = true;
-    } finally {
-      setStreaming(false);
-      abortRef.current = null;
-    }
-    if (failed || declinedToPlan(raw)) return null;
-    const steps = parsePlan(raw);
-    if (!shouldPlan(steps)) return null;
-    return createPlan(uuid(), goal, steps);
-  }
-
-  /**
-   * Run an approved plan, one step per assistant turn.
-   *
-   * Each step gets its own message so the user can read what happened at each
-   * one, and so branching or regenerating still means what it usually means.
-   * Ordering, stopping and the failure rule all live in `runPlanSteps`, where
-   * they are testable; this supplies only "how a step is executed here".
-   */
-  function approveActivePlan() {
-    if (!plan || plan.status !== "draft") return;
-    const approved = approvePlan(plan);
-    setPlan(approved);
-    planStopRef.current = false;
-    void runPlanSteps(approved, {
-      onPlan: setPlan,
-      shouldStop: () => planStopRef.current,
-      runStep: async (current, step) => {
-        const asstId = uuid();
-        await addMessage(
-          {
-            id: asstId,
-            role: "assistant",
-            content: "",
-            model: activeModelId,
-            createdAt: Date.now(),
-          },
-          false,
-        );
-        // Verify once per plan run, at the last step. Checking after every step
-        // would halt working builds: a step that writes `styles.css` leaves the
-        // previous step's page unrendered, and that is not a failure.
-        await streamInto(asstId, activeModelId, undefined, stepPrompt(current, step), {
-          verify: isFinalStep(current, step.id),
-        });
-        // The verdict is what actually landed in the thread, not the model's
-        // account of its own success. Deliberately NOT the verification result:
-        // failing the final step sets "the remaining steps were not run" when
-        // there are none left, which reads as a lie.
-        return { error: !!useChatStore.getState().tree.nodes[asstId]?.error };
-      },
-    });
-  }
-
-  function stopPlan() {
-    planStopRef.current = true;
-    abortRef.current?.abort();
-    setPlan((p) => (p ? abortPlan(p) : p));
-  }
-
   async function send(text: string, atts: Attachment[]) {
     if ((!text.trim() && atts.length === 0) || streaming) return;
 
@@ -3714,12 +3549,12 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
           <PlanPanel
             plan={plan}
             busy={streaming}
-            onApprove={approveActivePlan}
-            onReject={() => setPlan((p) => (p ? rejectPlan(p) : p))}
-            onEditStep={(id, text) => setPlan((p) => (p ? editStep(p, id, text) : p))}
-            onRemoveStep={(id) => setPlan((p) => (p ? removeStep(p, id) : p))}
-            onAbort={stopPlan}
-            onDismiss={() => setPlan(null)}
+            onApprove={chatPlan.approve}
+            onReject={chatPlan.reject}
+            onEditStep={chatPlan.editStep}
+            onRemoveStep={chatPlan.removeStep}
+            onAbort={chatPlan.stop}
+            onDismiss={chatPlan.dismiss}
           />
         )}
 
@@ -3995,140 +3830,3 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     </div>
   );
 }
-
-// ── Token health badge ────────────────────────────────────────────────────────
-
-function TokenHealthBadge({ health }: { health: ConversationHealth }) {
-  if (health.status === "ok") return null;
-  const pct = Math.round(health.usage * 100);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          className={cn(
-            "hidden items-center gap-1 rounded-md border px-1.5 py-0.5 text-2xs sm:inline-flex",
-            health.status === "critical"
-              ? "border-danger/40 text-danger"
-              : "border-amber/40 text-amber",
-          )}
-        >
-          <Activity className="size-3" />
-          {pct}%
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        ~{(health.estimatedTokens / 1000).toFixed(0)}k / {(health.contextWindow / 1000).toFixed(0)}k tokens used.
-        {health.status === "critical" && " Consider summarizing."}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-// ── Empty state ───────────────────────────────────────────────────────────────
-
-/**
- * Four capabilities, not four prompts.
- *
- * The old cards were example sentences, which answered "what could I type" — a
- * question nobody was stuck on. The one people were stuck on is "what can this
- * thing do", and half the original complaint was that Atlas could already build
- * end to end and nobody knew. So each card names a capability, sets the toggle
- * that enables it, and carries one concrete example of it.
- */
-const CAPABILITIES: {
-  id: string;
-  title: string;
-  blurb: string;
-  example: string;
-  icon: React.ComponentType<{ className?: string }>;
-  tone: "ridge" | "shelf";
-}[] = [
-  {
-    id: "build",
-    title: "Build something",
-    blurb: "Multi-round, with a workspace and a plan you can watch.",
-    example: "Build a single-page expense tracker with a chart, then write the README",
-    icon: Hammer,
-    tone: "shelf",
-  },
-  {
-    id: "analyze",
-    title: "Analyse data",
-    blurb: "Attach a spreadsheet; get real numbers and a file back.",
-    example: "Summarise this CSV by month and give me an .xlsx",
-    icon: Table2,
-    tone: "ridge",
-  },
-  {
-    id: "research",
-    title: "Research",
-    blurb: "Several searches, reconciled, with numbered citations.",
-    example: "Compare the current open-weight models for tool use",
-    icon: Telescope,
-    tone: "ridge",
-  },
-  {
-    id: "chat",
-    title: "Just talk",
-    blurb: "One question, one answer, nothing spent.",
-    example: "Explain how OAuth PKCE works",
-    icon: MessageSquare,
-    tone: "ridge",
-  },
-];
-
-function EmptyState({
-  onPick,
-  disabled,
-  model,
-}: {
-  onPick: (p: string) => void;
-  disabled: boolean;
-  /** The active model, so the line below can state what it can actually do. */
-  model?: CatalogModel;
-}) {
-  return (
-    <div className="mx-auto flex max-w-2xl flex-col items-center px-4 py-16 text-center">
-      <div className="relative mb-5">
-        {/* One CSS keyframe, not a canvas. `constellation.tsx` is the bar for a
-            persistent surface, but a second RAF loop competing with it for a
-            view that disappears on the first message is the wrong trade. */}
-        <div className="atlas-empty-glow absolute -inset-8 rounded-full opacity-30 blur-2xl" />
-        <AtlasMark size={56} className="relative" />
-      </div>
-      <h2 className="font-display text-2xl font-semibold tracking-tight">How can Atlas help?</h2>
-      {model && (
-        <p className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-2xs text-muted-foreground">
-          <span className="font-medium text-foreground/80">{model.name}</span>
-          {model.capabilities.toolUse !== false && <span>· Tools</span>}
-          {model.modalities?.includes("vision") && <span>· Vision</span>}
-          {model.capabilities.reasoning && <span>· Reasoning</span>}
-          <span>· {Math.round(model.contextWindow / 1000)}k context</span>
-        </p>
-      )}
-      <div className="mt-8 grid w-full gap-3 sm:grid-cols-2">
-        {CAPABILITIES.map((c, i) => (
-          <motion.button
-            key={c.id}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.06, ease: [0.16, 1, 0.3, 1] }}
-            disabled={disabled}
-            onClick={() => onPick(c.example)}
-            className="surface-card group p-4 text-left transition-all hover:-translate-y-0.5 hover:border-action/40 hover:shadow-lift"
-          >
-            <div className="mb-1 flex items-center gap-2 text-sm font-medium">
-              <c.icon className={cn("size-4", c.tone === "shelf" ? "text-accent" : "text-action")} />
-              {c.title}
-            </div>
-            <p className="text-xs text-muted-foreground">{c.blurb}</p>
-            <p className="mt-2 line-clamp-2 text-2xs text-muted-foreground/70 group-hover:text-muted-foreground">
-              &ldquo;{c.example}&rdquo;
-            </p>
-          </motion.button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
