@@ -17,6 +17,8 @@ const MIN_CONTINUATION_TOKENS = 128;
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import { MAX_LANES, type LaneEvent } from "@/lib/compare/types";
 import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { planGate } from "@/lib/billing/gate";
+import { messagesText, startMeter, type Meter } from "@/lib/billing/meter";
 import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
@@ -124,6 +126,22 @@ export async function POST(req: NextRequest) {
   // BYOK, forwarded per request. Never logged, never persisted.
   const userKeys: UserKeys = readUserKeys(req.headers);
 
+  const plan = await planGate(
+    access.user?.id,
+    body.lanes.map((l) => l.modelId),
+    userKeys,
+  );
+  if (plan.blocked) return plan.blocked;
+  const meterFor = (modelId: string) =>
+    startMeter({
+      userId: access.user?.id,
+      route: "compare/lanes",
+      vertical: "research",
+      modelId,
+      byok: !plan.operatorFunded(modelId),
+      promptText: messagesText([{ content: body.systemPrompt ?? "" }, ...(body.history ?? []), { content: body.question }]),
+    });
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -135,7 +153,7 @@ export async function POST(req: NextRequest) {
 
       const jobs = body.lanes.map((lane) => ({
         id: lane.id,
-        run: () => runLane(lane, body, userKeys, req.signal, send),
+        run: () => runLane(lane, body, userKeys, req.signal, send, meterFor(lane.modelId)),
       }));
 
       try {
@@ -167,6 +185,7 @@ async function runLane(
   userKeys: UserKeys,
   signal: AbortSignal,
   send: (e: LaneEvent) => void,
+  meter: Meter,
 ): Promise<void> {
   const startedAt = Date.now();
   let ttftMs: number | undefined;
@@ -212,6 +231,7 @@ async function runLane(
   let promptTokens = 0;
   let completionTokens = 0;
   let imageTokens = 0;
+  let sawUsage = false;
 
   try {
     for (;;) {
@@ -235,12 +255,14 @@ async function runLane(
           case "token":
             if (ttftMs === undefined) ttftMs = Date.now() - startedAt;
             roundText += ev.text;
+            meter.output(ev.text);
             send({ type: "lane_delta", id: lane.id, text: ev.text });
             break;
           case "reasoning":
             send({ type: "lane_reasoning", id: lane.id, text: ev.text });
             break;
           case "usage":
+            sawUsage = true;
             promptTokens += ev.usage.promptTokens ?? 0;
             completionTokens += ev.usage.completionTokens ?? 0;
             imageTokens += ev.usage.imageTokens ?? 0;
@@ -250,6 +272,7 @@ async function runLane(
             // Corrects the client's optimistic pre-flight guess, and the count
             // is a reliability signal worth showing in the trace.
             providerEvents++;
+            meter.provider(ev.provider);
             send({ type: "lane_meta", id: lane.id, provider: ev.provider });
             break;
           case "capability":
@@ -306,5 +329,9 @@ async function runLane(
       message: err.message ?? "This lane failed.",
       code: err.code ?? "upstream_error",
     });
+  } finally {
+    // Summed across continuations; without any usage event the meter estimates.
+    if (sawUsage) meter.usage({ promptTokens, completionTokens, imageTokens });
+    await meter.finish();
   }
 }

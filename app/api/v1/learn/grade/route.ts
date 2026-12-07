@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
-import { completeChat, RouterError } from "@/lib/router";
+import { completeChat, RouterError, type ChatMessage } from "@/lib/router";
 import { readUserKeys } from "@/lib/router/user-keys";
 import {
   GRADER_SYSTEM,
@@ -9,6 +9,8 @@ import {
 } from "@/lib/learn/grading";
 import { getExercise, lessonForExercise } from "@/lib/learn/curriculum";
 import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { planGate } from "@/lib/billing/gate";
+import { messagesText, startMeter } from "@/lib/billing/meter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -80,22 +82,34 @@ export async function POST(req: NextRequest) {
 
   const userKeys = readUserKeys(req.headers);
 
+  const plan = await planGate(access.user?.id, [modelId], userKeys);
+  if (plan.blocked) return plan.blocked;
+
   try {
+    const messages: ChatMessage[] = [
+      { role: "system", content: GRADER_SYSTEM },
+      {
+        role: "user",
+        content: buildGraderPrompt({
+          lessonTitle: lesson.title,
+          exerciseTitle: exercise.title,
+          brief: exercise.brief,
+          rubric: exercise.rubric,
+          submission: submission.slice(0, MAX_SUBMISSION_CHARS),
+        }),
+      },
+    ];
+    const meter = startMeter({
+      userId: access.user?.id,
+      route: "learn/grade",
+      vertical: "learn",
+      modelId,
+      byok: !plan.operatorFunded(modelId),
+      promptText: messagesText(messages),
+    });
     const raw = await completeChat({
       modelId,
-      messages: [
-        { role: "system", content: GRADER_SYSTEM },
-        {
-          role: "user",
-          content: buildGraderPrompt({
-            lessonTitle: lesson.title,
-            exerciseTitle: exercise.title,
-            brief: exercise.brief,
-            rubric: exercise.rubric,
-            submission: submission.slice(0, MAX_SUBMISSION_CHARS),
-          }),
-        },
-      ],
+      messages,
       // Grading must be as reproducible as the provider allows: the same
       // submission should not swing a letter grade between attempts.
       temperature: 0,
@@ -104,6 +118,8 @@ export async function POST(req: NextRequest) {
       signal: req.signal,
       userKeys,
     });
+    meter.output(raw);
+    await meter.finish();
 
     const result = parseGrade(raw, exercise.rubric);
     if (!result) {

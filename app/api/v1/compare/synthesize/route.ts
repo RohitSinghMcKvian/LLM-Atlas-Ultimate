@@ -11,6 +11,8 @@ import {
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import type { EvidencePack, LaneState, SynthesisEvent } from "@/lib/compare/types";
 import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { planGate } from "@/lib/billing/gate";
+import { startMeter } from "@/lib/billing/meter";
 import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
@@ -66,12 +68,24 @@ export async function POST(req: NextRequest) {
 
   const userKeys: UserKeys = readUserKeys(req.headers);
 
+  const plan = await planGate(access.user?.id, [body.modelId], userKeys);
+  if (plan.blocked) return plan.blocked;
+
   const { prompt } = buildSynthesisPrompt({
     task: body.task,
     lanes: body.lanes,
     evidence: body.evidence,
     clusters: body.clusters,
     outlier: body.outlier,
+  });
+
+  const meter = startMeter({
+    userId: access.user?.id,
+    route: "compare/synthesize",
+    vertical: "research",
+    modelId: body.modelId,
+    byok: !plan.operatorFunded(body.modelId),
+    promptText: SYNTHESIS_SYSTEM + prompt,
   });
 
   const encoder = new TextEncoder();
@@ -101,7 +115,10 @@ export async function POST(req: NextRequest) {
           signal: req.signal,
           userKeys,
         })) {
-          if (ev.type === "token") {
+          if (ev.type === "usage") meter.usage(ev.usage);
+          else if (ev.type === "provider") meter.provider(ev.provider);
+          else if (ev.type === "token") {
+            meter.output(ev.text);
             full += ev.text;
             send({ type: "synthesis_delta", text: ev.text });
           }
@@ -117,6 +134,7 @@ export async function POST(req: NextRequest) {
           }
         }
       } finally {
+        await meter.finish();
         closed = true;
         controller.close();
       }
