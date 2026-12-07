@@ -206,6 +206,7 @@ import {
 } from "@/lib/panels";
 import { useAtlasEvent, announce } from "@/lib/atlas-events";
 import { postSSE, SSEHttpError } from "@/lib/sse-client";
+import { isAccessCode } from "@/lib/billing/access-notice";
 import { clamp, cn } from "@/lib/utils";
 import { buildEscalationPayload, stashEscalation } from "@/lib/chat/escalate";
 import { measureHealth, shouldSuggestSummarize } from "@/lib/chat/health";
@@ -2492,7 +2493,12 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
         if (acc) patchMessage(asstId, { content: acc, reasoning: reasoning || undefined });
       } else {
         const msg = e instanceof SSEHttpError ? e.message : (e as Error).message;
-        if (e instanceof SSEHttpError && (e.code === "key_required" || e.status === 402))
+        // A plan limit or sign-in wall has its own dialog (see AccessNoticeDialog).
+        if (
+          e instanceof SSEHttpError &&
+          !isAccessCode(e.code) &&
+          (e.code === "key_required" || e.status === 402)
+        )
           setKeyModalOpen(true);
         patchMessage(asstId, { content: acc || msg, error: !acc });
       }

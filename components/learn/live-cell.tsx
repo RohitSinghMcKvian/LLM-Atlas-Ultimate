@@ -1,5 +1,6 @@
 "use client";
 
+import { isAccessCode } from "@/lib/billing/access-notice";
 import * as React from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
@@ -112,7 +113,7 @@ export function LiveCell({
     } catch (e) {
       if ((e as Error).name === "AbortError") return;
       if (e instanceof SSEHttpError) {
-        if (e.code === "key_required" || e.status === 402) setKeyModalOpen(true);
+        if (e.code === "key_required" || (e.status === 402 && !isAccessCode(e.code))) setKeyModalOpen(true);
         setErr(e.message);
       } else {
         setErr((e as Error).message);

@@ -15,6 +15,7 @@ import { SyncButton } from "@/components/auth/sync-dialog";
 import { CompareRunPill } from "@/components/compare/run-pill";
 import { QuotaMeter } from "@/components/quota/quota-meter";
 import { AccountMenu } from "@/components/auth/account-menu";
+import { AccessNoticeDialog } from "@/components/billing/access-notice-dialog";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -102,6 +103,8 @@ export function Topbar() {
 
       {/* Mounted once so a key_required error anywhere can open it */}
       <ConnectKeyDialog />
+      {/* Plan-limit and sign-in prompts, from any model call */}
+      <AccessNoticeDialog />
       <ConnectKeyButton className={cn(PILL_BUTTON)} />
 
       {/* Renders nothing when Supabase isn't configured. */}

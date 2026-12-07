@@ -54,3 +54,31 @@ test("landing page links into the workspace", async ({ page }) => {
   await page.getByRole("link", { name: "Open the Workspace" }).first().click();
   await expect(page).toHaveURL(/\/chat/);
 });
+
+test("chat: a spent plan allowance opens the upgrade dialog", async ({ page, pageErrors }) => {
+  await page.route("**/api/v1/router/chat", (route) =>
+    route.fulfill({
+      status: 402,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: "You've used this period's allowance on the Free plan.",
+        code: "plan_limit",
+        limit: "period",
+        plan: "free",
+        resetsAt: "2027-01-01T00:00:00.000Z",
+        upgradePlan: "starter",
+        upgradeUrl: "/pricing",
+      }),
+    }),
+  );
+  await page.goto("/chat");
+  await page.getByPlaceholder(/Message Atlas/).fill("Hello");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Free allowance used up")).toBeVisible({ timeout: 20_000 });
+  // The key dialog must not open on top of it.
+  await expect(page.getByText(/^Connect your .* key$/)).toBeHidden();
+  await dialog.getByRole("button", { name: /Use my own key/ }).click();
+  await expect(page.getByText(/^Connect your .* key$/)).toBeVisible();
+  expectNoErrors(pageErrors);
+});
