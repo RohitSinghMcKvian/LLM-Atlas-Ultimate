@@ -68,3 +68,34 @@ jobs:
       # provider key, and this is what keeps that true: every fork PR builds
       # here too, and a build that needed a key would fail for them.
       - run: npm run build
+
+  e2e:
+    name: browser e2e
+    runs-on: ubuntu-latest
+    # The Playwright suite in e2e/: every page renders without browser errors,
+    # the public API answers, and the core journeys work with model calls
+    # scripted. Needs no secrets, like the build.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
+
+      - run: npx playwright install --with-deps chromium
+
+      - run: npm run build
+
+      - run: npm run test:e2e
+        env:
+          CI: "true"
+
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failures
+          path: test-results/
+          retention-days: 7
