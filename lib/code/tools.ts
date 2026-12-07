@@ -10,6 +10,16 @@ import { diffLines, diffStat } from "@/lib/diff";
 import { runPython } from "./pyodide";
 import { isTextPath, type Workspace } from "./workspace";
 import { describeSecretBlock, scanSecrets, shouldScanPath } from "@/lib/engine/security";
+import {
+  globFiles,
+  grepFiles,
+  sliceLines,
+  GREP_MAX_LIMIT,
+  READ_DEFAULT_LINES,
+  type GrepOutputMode,
+  type SearchFile,
+} from "./search";
+import { fetchPage, formatPageForModel, FETCH_MAX_CHARS } from "@/lib/web/fetch";
 
 export interface ChangeRecord {
   id: string;
@@ -34,6 +44,11 @@ export interface ToolExecution {
 
 const MAX_READ = 24_000;
 const MAX_EXEC_OUTPUT = 8_000;
+/** run_command timeout: default and ceiling, in seconds (Claude Code: 2 min / 10 min). */
+export const DEFAULT_COMMAND_TIMEOUT_S = 120;
+export const MAX_COMMAND_TIMEOUT_S = 600;
+/** Files larger than this are skipped by grep (generated bundles, lockfiles). */
+const MAX_GREP_FILE_BYTES = 200_000;
 
 export const AGENT_TOOLS: ToolDef[] = [
   {
@@ -49,13 +64,69 @@ export const AGENT_TOOLS: ToolDef[] = [
     type: "function",
     function: {
       name: "read_file",
-      description: "Read a text file from the workspace.",
+      description:
+        "Read a text file from the workspace. Small files come back whole. For a large file the result is a window of lines with a header like '[lines 1-850 of 3000]' — pass offset (1-based line) and limit (line count) to read further. Lines are returned verbatim, so edit_file's old_string can be copied from them.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "Workspace-relative path, e.g. lib/stats.js" },
+          offset: { type: "number", description: "1-based line to start from (default 1)." },
+          limit: { type: "number", description: `Max lines to return (default ${READ_DEFAULT_LINES}).` },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "grep",
+      description:
+        "Search file contents with a JavaScript regular expression (ripgrep-like). Prefer this over reading files to find where something is defined or used. output_mode: files_with_matches (default, paths only), content (path:line:text, supports context), count (path:n).",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string", description: "Regex, e.g. \"function\\s+parseArgs\" or \"TODO\"." },
+          path: { type: "string", description: "Directory to search under (default: whole workspace)." },
+          glob: { type: "string", description: "Filter files by glob, e.g. \"*.ts\" or \"src/**/*.{js,jsx}\"." },
+          output_mode: { type: "string", enum: ["files_with_matches", "content", "count"] },
+          case_insensitive: { type: "boolean" },
+          context: { type: "number", description: "Lines of context around each match (content mode, max 10)." },
+          head_limit: { type: "number", description: `Max entries returned (default 100, max ${GREP_MAX_LIMIT}).` },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "glob",
+      description:
+        "Find files by path pattern, e.g. \"**/*.test.ts\" or \"src/components/*.tsx\". A pattern without '/' matches file names anywhere. Returns sorted paths (max 200).",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string" },
+          path: { type: "string", description: "Directory to search under (default: whole workspace)." },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "web_fetch",
+      description:
+        "Fetch a public web page (docs, changelog, API reference, an issue) and return its readable text. Private and local addresses are refused.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Absolute http(s) URL." },
+          max_chars: { type: "number", description: `Max characters returned (default 20000, max ${FETCH_MAX_CHARS}).` },
+        },
+        required: ["url"],
       },
     },
   },
@@ -110,10 +181,16 @@ export const AGENT_TOOLS: ToolDef[] = [
     function: {
       name: "run_command",
       description:
-        "Run a shell command in the workspace (jsh: node, npm, ls, cat, etc). Returns stdout+stderr and exit code. 60s timeout. Use for running code and tests.",
+        `Run a shell command in the workspace (jsh: node, npm, ls, cat, etc). Returns stdout+stderr and exit code. Default timeout ${DEFAULT_COMMAND_TIMEOUT_S}s; pass timeout_seconds (max ${MAX_COMMAND_TIMEOUT_S}) for slow installs, builds or test suites. Use for running code and tests.`,
       parameters: {
         type: "object",
-        properties: { command: { type: "string", description: "e.g. npm test" } },
+        properties: {
+          command: { type: "string", description: "e.g. npm test" },
+          timeout_seconds: {
+            type: "number",
+            description: `Seconds before the command is killed (default ${DEFAULT_COMMAND_TIMEOUT_S}, max ${MAX_COMMAND_TIMEOUT_S}).`,
+          },
+        },
         required: ["command"],
       },
     },
@@ -162,7 +239,7 @@ export const SUBAGENT_TOOL: ToolDef = {
   },
 };
 
-const READONLY_NAMES = new Set(["list_files", "read_file"]);
+const READONLY_NAMES = new Set(["list_files", "read_file", "grep", "glob", "web_fetch"]);
 
 /** Read-only subset — plan mode and subagents run with these. */
 export const READONLY_TOOLS: ToolDef[] = AGENT_TOOLS.filter((t) =>
@@ -189,6 +266,35 @@ function normalizePath(p: unknown): string {
 function statLine(before: string | null, after: string | null): string {
   const { added, removed } = diffStat(diffLines(before ?? "", after ?? ""));
   return `+${added} -${removed}`;
+}
+
+function num(v: unknown): number | undefined {
+  const n = typeof v === "string" ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) ? n : undefined;
+}
+
+function parseMode(v: unknown): GrepOutputMode | undefined {
+  return v === "content" || v === "count" || v === "files_with_matches" ? v : undefined;
+}
+
+/** Clamp a model-supplied timeout into [1, MAX_COMMAND_TIMEOUT_S] seconds. */
+export function commandTimeoutSeconds(v: unknown): number {
+  const n = num(v);
+  if (n == null || n <= 0) return DEFAULT_COMMAND_TIMEOUT_S;
+  return Math.min(Math.ceil(n), MAX_COMMAND_TIMEOUT_S);
+}
+
+/** Every text file small enough to search, read once per grep call. */
+async function readSearchable(workspace: Workspace): Promise<SearchFile[]> {
+  const entries = (await workspace.listFiles()).filter(
+    (f) => isTextPath(f.path) && f.size <= MAX_GREP_FILE_BYTES,
+  );
+  const out: SearchFile[] = [];
+  for (const f of entries) {
+    const content = await workspace.readFile(f.path).catch(() => null);
+    if (content != null) out.push({ path: f.path, content });
+  }
+  return out;
 }
 
 /** Execute one tool call against the workspace. Never throws. */
@@ -220,12 +326,59 @@ export async function executeTool(
       case "read_file": {
         const path = normalizePath(args.path);
         const content = await workspace.readFile(path);
-        const truncated = content.length > MAX_READ;
+        const windowed = args.offset != null || args.limit != null;
+        if (!windowed && content.length <= MAX_READ) {
+          return { result: content, display: `${path} (${fmtBytes(content.length)})` };
+        }
+        // Large file, or an explicit window: return verbatim lines behind a
+        // header, so nothing past the first MAX_READ chars is unreachable.
+        const w = sliceLines(content, num(args.offset), num(args.limit), MAX_READ);
+        const header = `[${path}: lines ${w.from}-${w.to} of ${w.total}${
+          w.more ? ` — call read_file again with offset ${w.to + 1} for more` : ""
+        }]`;
         return {
-          result: truncated
-            ? `${content.slice(0, MAX_READ)}\n… (truncated, ${content.length} chars total)`
-            : content,
-          display: `${path} (${fmtBytes(content.length)}${truncated ? ", truncated" : ""})`,
+          result: `${header}\n${w.text}`,
+          display: `${path} L${w.from}-${w.to}/${w.total}`,
+        };
+      }
+
+      case "grep": {
+        const files = await readSearchable(workspace);
+        const res = grepFiles(files, {
+          pattern: String(args.pattern ?? ""),
+          path: args.path != null ? String(args.path) : undefined,
+          glob: args.glob ? String(args.glob) : undefined,
+          outputMode: parseMode(args.output_mode),
+          caseInsensitive: !!args.case_insensitive,
+          context: num(args.context),
+          headLimit: num(args.head_limit),
+        });
+        return {
+          result: res.text,
+          display: `${res.matchCount} match${res.matchCount === 1 ? "" : "es"} in ${res.fileCount} file${res.fileCount === 1 ? "" : "s"}`,
+        };
+      }
+
+      case "glob": {
+        const pattern = String(args.pattern ?? "").trim();
+        if (!pattern) throw new Error("pattern is required");
+        const all = (await workspace.listFiles()).map((f) => f.path);
+        const res = globFiles(all, pattern, args.path != null ? String(args.path) : undefined);
+        const body = res.matches.length ? res.matches.join("\n") : "No files matched.";
+        return {
+          result: res.truncated ? `${body}\n… (${res.total} total; narrow the pattern)` : body,
+          display: `${res.total} file${res.total === 1 ? "" : "s"}`,
+        };
+      }
+
+      case "web_fetch": {
+        const url = String(args.url ?? "").trim();
+        if (!url) throw new Error("url is required");
+        const { page, error } = await fetchPage(url, num(args.max_chars));
+        if (!page) return { result: `Could not fetch ${url}: ${error ?? "unknown error"}`, isError: true, display: "fetch failed" };
+        return {
+          result: formatPageForModel(page),
+          display: `${page.title || page.finalUrl} (${fmtBytes(page.text.length)})`,
         };
       }
 
@@ -301,14 +454,15 @@ export async function executeTool(
       case "run_command": {
         const command = String(args.command ?? "").trim();
         if (!command) throw new Error("command is required");
+        const timeoutS = commandTimeoutSeconds(args.timeout_seconds);
         onTerminal?.(`$ ${command}\n`);
-        const res = await workspace.exec(command, onTerminal);
+        const res = await workspace.exec(command, onTerminal, timeoutS * 1000);
         const tail =
           res.output.length > MAX_EXEC_OUTPUT
             ? `… (truncated)\n${res.output.slice(-MAX_EXEC_OUTPUT)}`
             : res.output;
         const status = res.timedOut
-          ? "TIMED OUT after 60s"
+          ? `TIMED OUT after ${timeoutS}s — pass a larger timeout_seconds, or run long-lived servers in the background with &`
           : `exit code ${res.code}`;
         return {
           result: `${tail.trim() || "(no output)"}\n\n[${status}]`,
