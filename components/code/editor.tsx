@@ -72,6 +72,62 @@ function buildTheme(dark: boolean) {
   };
 }
 
+/** How long to wait for Monaco's scripts before offering the plain editor. */
+export const MONACO_LOAD_TIMEOUT_MS = 15_000;
+
+/**
+ * Whether Monaco can load. Monaco's scripts come from a CDN; when that host is
+ * blocked (corporate proxy, privacy blocker, offline) the loader rejects — or
+ * never settles — and the editor used to sit on "Loading editor…" for good,
+ * with the rejection escaping as an uncaught error. This resolves to "failed"
+ * instead, so the workspace stays editable.
+ */
+function useMonacoAvailable(): "loading" | "ready" | "failed" {
+  const [state, setState] = React.useState<"loading" | "ready" | "failed">("loading");
+  React.useEffect(() => {
+    let live = true;
+    // @monaco-editor/loader rejects an internal promise of its own when the
+    // script fails, which no caller can catch. Swallow exactly that one — an
+    // Event whose target is Monaco's loader script — and nothing else.
+    const onRejection = (e: PromiseRejectionEvent) => {
+      const target = (e.reason as Event | undefined)?.target as HTMLScriptElement | null | undefined;
+      if (target?.tagName === "SCRIPT" && /monaco-editor/.test(target.src)) e.preventDefault();
+    };
+    window.addEventListener("unhandledrejection", onRejection);
+    const timer = setTimeout(() => live && setState((s) => (s === "loading" ? "failed" : s)), MONACO_LOAD_TIMEOUT_MS);
+    import("@monaco-editor/react")
+      .then((m) => m.loader.init())
+      .then(
+        () => live && setState("ready"),
+        () => live && setState("failed"),
+      );
+    return () => {
+      live = false;
+      window.removeEventListener("unhandledrejection", onRejection);
+      clearTimeout(timer);
+    };
+  }, []);
+  return state;
+}
+
+/** Plain-text editor used when Monaco cannot load. */
+function FallbackEditor({ value, onChange, path }: { value: string; onChange?: (v: string) => void; path: string }) {
+  return (
+    <div className="flex h-full flex-col bg-code">
+      <p className="border-b border-border px-3 py-1 text-2xs text-muted-foreground">
+        The code editor could not load (its scripts are blocked or offline), so this is a plain text editor.
+      </p>
+      <textarea
+        aria-label={`Edit ${path}`}
+        value={value}
+        onChange={(e) => onChange?.(e.target.value)}
+        spellCheck={false}
+        className="min-h-0 flex-1 resize-none bg-transparent p-3 font-mono text-[13px] leading-5 text-foreground outline-none"
+      />
+    </div>
+  );
+}
+
 export function CodeEditor({
   path,
   value,
@@ -88,6 +144,7 @@ export function CodeEditor({
     NonNullable<React.ComponentProps<typeof Monaco>["beforeMount"]>
   >[0] | null>(null);
   const themeName = resolvedTheme === "light" ? "atlas-light" : "atlas-dark";
+  const available = useMonacoAvailable();
 
   // Only the tokens of the *active* theme are computable — `:root` and `.dark`
   // are not both live at once — so the theme is rebuilt on every toggle rather
@@ -98,6 +155,17 @@ export function CodeEditor({
     monaco.editor.defineTheme(themeName, buildTheme(resolvedTheme !== "light"));
     monaco.editor.setTheme(themeName);
   }, [themeName, resolvedTheme]);
+
+  if (available === "failed") return <FallbackEditor path={path} value={value} onChange={onChange} />;
+  // Mount Monaco only once its loader has succeeded: mounting it earlier starts
+  // a second load whose failure nothing catches.
+  if (available === "loading") {
+    return (
+      <div className="flex h-full items-center justify-center bg-code text-xs text-muted-foreground">
+        Loading editor…
+      </div>
+    );
+  }
 
   return (
     <Monaco
