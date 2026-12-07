@@ -64,6 +64,7 @@ export interface ToolClass {
  */
 export const BUILTIN_CLASSES: Record<string, ToolClass> = {
   web_search: { name: "web_search", surface: "core", sideEffect: "network", title: "Web search" },
+  web_fetch: { name: "web_fetch", surface: "core", sideEffect: "network", title: "Fetch a page" },
   list_project_files: {
     name: "list_project_files",
     surface: "core",

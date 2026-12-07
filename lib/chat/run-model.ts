@@ -79,6 +79,7 @@ export interface Run {
 
 const LABELS: Record<string, string> = {
   web_search: "Searched the web",
+  web_fetch: "Read a web page",
   search_past_chats: "Searched past chats",
   recall_context: "Recalled earlier turns",
   spawn_subagents: "Ran sub-agents",
@@ -96,6 +97,7 @@ const LABELS: Record<string, string> = {
 /** Present tense, for a step that has not finished. Used by the live status line. */
 const RUNNING_LABELS: Record<string, string> = {
   web_search: "Searching the web",
+  web_fetch: "Reading a web page",
   search_past_chats: "Searching past chats",
   recall_context: "Recalling earlier turns",
   spawn_subagents: "Running sub-agents",
