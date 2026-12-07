@@ -119,7 +119,7 @@ export function htmlToText(html: string, baseUrl?: string): PageText {
 
   const text = decodeEntities(h)
     .split("\n")
-    .map((l) => l.replace(/[ \t\f\v ]+/g, " ").trim())
+    .map((l) => l.replace(/[ \t\f\v\u00a0]+/g, " ").trim())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
