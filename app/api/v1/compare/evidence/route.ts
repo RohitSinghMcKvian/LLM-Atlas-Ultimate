@@ -5,6 +5,7 @@ import { gatherEvidence } from "@/lib/compare/evidence";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import { EMPTY_EVIDENCE, type Depth, type EvidenceEvent } from "@/lib/compare/types";
 import type { WebSource } from "@/lib/chat/types";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +48,9 @@ interface Body {
  * cross-origin requests, and BYOK search keys should not be spent from a page.
  */
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-search-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { providerById } from "@/lib/research/providers";
 import type { WebSource } from "@/lib/chat/types";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,6 +33,9 @@ interface Body {
 }
 
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-search-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();

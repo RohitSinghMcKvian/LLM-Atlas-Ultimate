@@ -10,6 +10,7 @@ import {
 } from "@/lib/compare/synthesis";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import type { EvidencePack, LaneState, SynthesisEvent } from "@/lib/compare/types";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
 import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
@@ -39,6 +40,9 @@ interface Body {
  * "it found none". The contract this replaces could not distinguish those.
  */
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();
