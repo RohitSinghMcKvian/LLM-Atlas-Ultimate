@@ -1,12 +1,12 @@
 {
   "name": "llm-atlas",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "engines": {
     "node": ">=20 <23"
   },
-  "description": "LLM Atlas \u2014 the open ecosystem for everything LLM. Learn, research, compare, cost, and build in one workspace.",
+  "description": "LLM Atlas — the open ecosystem for everything LLM. Learn, research, compare, cost, and build in one workspace.",
   "scripts": {
     "postinstall": "node scripts/vendor-artifact-runtime.mjs",
     "prepare": "husky || true",
