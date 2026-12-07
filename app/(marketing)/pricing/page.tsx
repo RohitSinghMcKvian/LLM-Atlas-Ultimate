@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { PricingTable } from "@/components/pricing/pricing-table";
 import { pricesConfirmed, pricingPageEnabled } from "@/lib/billing/plans";
+import { checkoutEnabled } from "@/lib/billing/checkout";
 
 export const metadata: Metadata = {
   title: "Pricing",
@@ -10,6 +11,9 @@ export const metadata: Metadata = {
 
 // Off unless the deployment sells plans. A self-hosted install has nothing to
 // sell, so the route simply does not exist there.
+// Read per request: checkout is switched on by env, not at build time.
+export const dynamic = "force-dynamic";
+
 export default function PricingPage() {
   if (!pricingPageEnabled()) notFound();
 
@@ -31,7 +35,7 @@ export default function PricingPage() {
       </div>
 
       <div className="mt-12">
-        <PricingTable confirmed={pricesConfirmed} />
+        <PricingTable confirmed={pricesConfirmed} checkout={checkoutEnabled()} />
       </div>
 
       <p className="mx-auto mt-10 max-w-2xl text-center text-xs text-muted-foreground">
