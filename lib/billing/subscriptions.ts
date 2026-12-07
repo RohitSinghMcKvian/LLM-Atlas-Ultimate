@@ -51,7 +51,7 @@ export async function handleWebhook(
   }
   let events: BillingEvent[];
   try {
-    events = provider.parseWebhook(rawBody);
+    events = provider.parseWebhook(rawBody, headers);
   } catch {
     return { ok: false, status: 400, error: "unparseable body" };
   }
