@@ -17,6 +17,12 @@ import {
   type McpTool,
 } from "./protocol";
 import { connectorToken, updateConnector, type Connector } from "./registry";
+import { freshConnectorToken } from "./oauth-flow";
+
+/** The stored token, refreshed first when it has expired. */
+async function tokenFor(connector: Connector): Promise<string | undefined> {
+  return freshConnectorToken(connector, await connectorToken(connector.id));
+}
 
 /**
  * MCP client over the stateless proxy (`/api/v1/mcp`).
@@ -35,6 +41,9 @@ import { connectorToken, updateConnector, type Connector } from "./registry";
  */
 
 const PROXY_URL = "/api/v1/mcp";
+
+/** Shown when a connector answers 401/403; the dialog keys its Sign in button on it. */
+export const NEEDS_SIGN_IN = "This connector needs you to sign in. Open Connectors and choose Sign in.";
 
 interface ProxyResponse {
   status: number;
@@ -80,7 +89,7 @@ async function send(
 
   const payload = (await res.json()) as ProxyResponse;
   if (payload.status === 401 || payload.status === 403) {
-    return { error: "The connector rejected the credentials. Reconnect it to re-authorise." };
+    return { error: NEEDS_SIGN_IN };
   }
   if (payload.status >= 400) {
     return { error: `Connector returned HTTP ${payload.status}.` };
@@ -103,7 +112,7 @@ export async function initializeConnector(
   connector: Connector,
   opts: { signal?: AbortSignal } = {},
 ): Promise<{ serverName: string; protocolVersion: string } | McpFailure> {
-  const token = await connectorToken(connector.id);
+  const token = await tokenFor(connector);
   const sent = await send(connector, initializeRequest(), { token, signal: opts.signal });
   if (isFailure(sent)) return sent;
 
@@ -129,7 +138,7 @@ export async function discoverTools(
   connector: Connector,
   opts: { signal?: AbortSignal } = {},
 ): Promise<McpTool[] | McpFailure> {
-  const token = await connectorToken(connector.id);
+  const token = await tokenFor(connector);
   const tools: McpTool[] = [];
   let cursor: string | undefined;
 
@@ -162,7 +171,7 @@ export async function callConnectorTool(
   args: unknown,
   opts: { signal?: AbortSignal } = {},
 ): Promise<{ content: string; isError: boolean }> {
-  const token = await connectorToken(connector.id);
+  const token = await tokenFor(connector);
   const sent = await send(connector, toolsCallRequest(toolName, args), {
     token,
     signal: opts.signal,
