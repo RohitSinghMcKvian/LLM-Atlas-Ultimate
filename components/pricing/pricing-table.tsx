@@ -20,6 +20,7 @@ import {
   type Vertical,
 } from "@/lib/billing/plans";
 import { cn } from "@/lib/utils";
+import { signInUrlFor } from "@/lib/auth/routes";
 
 const VERTICAL_LABELS: Record<Vertical, string> = {
   learn: "Learn",
@@ -72,16 +73,78 @@ function Toggle<T extends string>({
   );
 }
 
+/**
+ * Start the provider's hosted checkout. A signed-out visitor goes to sign-in
+ * and comes back here; any other refusal is shown under the button.
+ */
+function CheckoutButton({
+  plan,
+  currency,
+  interval,
+}: {
+  plan: Plan;
+  currency: Currency;
+  interval: BillingInterval;
+}) {
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  async function go() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/v1/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planId: plan.id, interval, currency }),
+      });
+      const data = (await res.json().catch(() => null)) as { url?: string; error?: string; code?: string } | null;
+      if (res.ok && data?.url) {
+        window.location.assign(data.url);
+        return;
+      }
+      if (res.status === 401) {
+        window.location.assign(signInUrlFor("/pricing"));
+        return;
+      }
+      setError(data?.error ?? `Checkout failed (${res.status}).`);
+    } catch {
+      setError("Couldn't reach Atlas. Check your connection and try again.");
+    }
+    setBusy(false);
+  }
+
+  return (
+    <>
+      <Button
+        variant={plan.featured ? "primary" : "outline"}
+        className="mt-6 w-full"
+        onClick={go}
+        disabled={busy}
+      >
+        {busy ? "Opening checkout…" : `Get ${plan.name}`}
+      </Button>
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-danger">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 function PlanCard({
   plan,
   currency,
   interval,
   confirmed,
+  checkout,
 }: {
   plan: Plan;
   currency: Currency;
   interval: BillingInterval;
   confirmed: boolean;
+  checkout: boolean;
 }) {
   const free = plan.prices[currency].monthly === 0;
   const perMonth = displayMonthly(plan, currency, interval);
@@ -120,11 +183,15 @@ function PlanCard({
         <p className="mt-2 text-xs font-medium text-action">About {multiple}x Free usage</p>
       )}
 
-      <Button asChild variant={plan.featured ? "primary" : "outline"} className="mt-6 w-full">
-        <Link href={free ? "/register" : `/register?plan=${plan.id}&interval=${interval}`}>
-          {free ? "Start free" : confirmed ? `Get ${plan.name}` : "Join the waitlist"}
-        </Link>
-      </Button>
+      {checkout && !free ? (
+        <CheckoutButton plan={plan} currency={currency} interval={interval} />
+      ) : (
+        <Button asChild variant={plan.featured ? "primary" : "outline"} className="mt-6 w-full">
+          <Link href={free ? "/register" : `/register?plan=${plan.id}&interval=${interval}`}>
+            {free ? "Start free" : confirmed ? `Get ${plan.name}` : "Join the waitlist"}
+          </Link>
+        </Button>
+      )}
 
       <ul className="mt-6 space-y-2.5 text-sm">
         {plan.highlights.map((h) => (
@@ -148,9 +215,12 @@ function Cell({ on }: { on: boolean }) {
 
 export function PricingTable({
   confirmed,
+  checkout = false,
   defaultCurrency = "USD",
 }: {
   confirmed: boolean;
+  /** Paid buttons start a real checkout (server says checkout is live). */
+  checkout?: boolean;
   defaultCurrency?: Currency;
 }) {
   const [currency, setCurrency] = React.useState<Currency>(defaultCurrency);
@@ -184,7 +254,7 @@ export function PricingTable({
 
       <div className="mt-10 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
         {PLANS.map((p) => (
-          <PlanCard key={p.id} plan={p} currency={currency} interval={interval} confirmed={confirmed} />
+          <PlanCard key={p.id} plan={p} currency={currency} interval={interval} confirmed={confirmed} checkout={checkout} />
         ))}
       </div>
 
