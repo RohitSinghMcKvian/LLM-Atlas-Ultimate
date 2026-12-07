@@ -124,9 +124,13 @@ away, so they matter less.
 ```bash
 npm run verify      # typecheck + tests. CI runs exactly this.
 npm run build       # CI runs this too, as a separate job.
+npm run test:e2e    # browser suite against that build (after `npx playwright install chromium`)
 ```
 
-Both must pass. CI will tell you anyway, but a red PR costs a cycle and the
+All three must pass. The browser suite in `e2e/` needs no keys or database:
+model calls are scripted with `mockChatStream()` in `e2e/fixtures.ts`. Every
+page must render with no uncaught error or console error, so a new page gets a
+row in `e2e/routes.spec.ts`. CI will tell you anyway, but a red PR costs a cycle and the
 reviewer's attention.
 
 Business logic lives in `lib/**` and is tested there — `vitest.config.ts` only

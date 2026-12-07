@@ -40,3 +40,7 @@ yarn-error.log*
 !.vscode/extensions.json
 .idea
 .vercel
+
+# Playwright
+/test-results/
+/playwright-report/
