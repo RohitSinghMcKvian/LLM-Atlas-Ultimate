@@ -7,6 +7,8 @@ import { describeSnapshot, isSnapshotText, SNAPSHOT_MAX_FILES, SNAPSHOT_MAX_FILE
 export interface ImportedFiles {
   files: { path: string; content: string }[];
   summary: string;
+  /** Set for a GitHub import: where to publish changes back to. */
+  origin?: { owner: string; repo: string; ref: string; sha: string };
 }
 
 const IGNORED_DIR = /(^|\/)(node_modules|\.git|dist|build|\.next|coverage|__pycache__|\.venv|venv)\//;
@@ -71,5 +73,10 @@ export async function importGithubRepo(repo: string, ref: string | undefined, to
   });
   const data = (await res.json().catch(() => ({}))) as Partial<SnapshotResponse> & { error?: string };
   if (!res.ok || data.error || !data.files) throw new Error(data.error ?? `Import failed (HTTP ${res.status}).`);
-  return { files: data.files, summary: describeSnapshot(data as SnapshotResponse) };
+  const snap = data as SnapshotResponse;
+  return {
+    files: snap.files,
+    summary: describeSnapshot(snap),
+    origin: { owner: snap.owner, repo: snap.repo, ref: snap.ref, sha: snap.sha },
+  };
 }

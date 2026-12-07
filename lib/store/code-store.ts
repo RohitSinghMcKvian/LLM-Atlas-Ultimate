@@ -15,6 +15,7 @@ import { codeSessionsRepo, type CodeSessionMeta } from "@/lib/code/sessions";
 import { getModelById } from "@/lib/catalog";
 import { outputBudget } from "@/lib/chat/continuation";
 import { buildZip } from "@/lib/code/zip";
+import { diffAgainstOrigin, fingerprintAll, type FileChange, type RepoOrigin } from "@/lib/github/push";
 import type { ChatMessage as RouterMsg } from "@/lib/router";
 import type { ChangeRecord } from "@/lib/code/tools";
 import type { TermLine } from "@/components/code/terminal";
@@ -185,7 +186,14 @@ interface CodeState {
     files: { path: string; content: string }[],
     summary: string,
     mode: "replace" | "merge",
+    origin?: { owner: string; repo: string; ref: string; sha: string },
   ) => Promise<{ written: number; failed: number }>;
+  /** The GitHub repository this workspace was imported from (this page only). */
+  origin: RepoOrigin | null;
+  /** Text files that differ from the origin commit. */
+  originChanges: () => Promise<FileChange[]>;
+  /** Record a successful publish: the workspace is now at that commit on that branch. */
+  markPublished: (branch: string, commitSha: string) => Promise<void>;
   /** Every text file in the workspace as a .zip. */
   exportZip: () => Promise<Blob | null>;
   restoreCheckpoint: (id: string) => Promise<void>;
@@ -211,6 +219,20 @@ let ceilingTripped = false;
  * this module's `ws` binding does not — after HMR it resets to null while the
  * zustand state still says "ready". Always re-acquire through the singleton.
  */
+/** Every readable text file in the workspace. */
+async function readTextFiles(w: Workspace): Promise<{ path: string; content: string }[]> {
+  const out: { path: string; content: string }[] = [];
+  for (const e of await w.listFiles()) {
+    if (!isTextPath(e.path)) continue;
+    try {
+      out.push({ path: e.path, content: await w.readFile(e.path) });
+    } catch {
+      /* skip unreadable */
+    }
+  }
+  return out;
+}
+
 async function ensureWs(): Promise<Workspace | null> {
   if (ws) return ws;
   if (!globalThis.__atlasWorkspace) return null; // never booted
@@ -339,6 +361,7 @@ export const useCodeStore = create<CodeState>()(
         history: [],
         paths: [],
         changedMap: {},
+        origin: null,
         activePath: null,
         buffer: "",
         savedBuffer: "",
@@ -1221,7 +1244,7 @@ export const useCodeStore = create<CodeState>()(
           }
         },
 
-        async importFiles(files, summary, mode) {
+        async importFiles(files, summary, mode, origin) {
           const w = await ensureWs();
           if (!w) return { written: 0, failed: files.length };
           await get().snapshot(mode === "replace" ? "before import (replace)" : "before import");
@@ -1244,26 +1267,48 @@ export const useCodeStore = create<CodeState>()(
           if (files.some((f) => f.path === "package.json") && w.kind === "webcontainer") {
             appendTerminal(`[import] Run "npm install" before running scripts.\n`);
           }
-          set({ changes: [], changedMap: {}, activePath: null, buffer: "", savedBuffer: "" });
+          set({
+            changes: [],
+            changedMap: {},
+            activePath: null,
+            buffer: "",
+            savedBuffer: "",
+            // A GitHub import sets the publish target. Merging other files into
+            // that workspace keeps it (they show up as changes to publish);
+            // replacing the workspace with something else drops it.
+            origin: origin
+              ? { ...origin, fingerprints: fingerprintAll(files) }
+              : mode === "merge"
+                ? get().origin
+                : null,
+          });
           await get().refreshTree();
           const readme = files.find((f) => /^readme\.md$/i.test(f.path))?.path ?? files[0]?.path;
           if (readme) await get().selectFile(readme);
           return { written, failed };
         },
 
+        async originChanges() {
+          const origin = get().origin;
+          const w = await ensureWs();
+          if (!origin || !w) return [];
+          return diffAgainstOrigin(origin, await readTextFiles(w));
+        },
+
+        async markPublished(branch, commitSha) {
+          const origin = get().origin;
+          const w = await ensureWs();
+          if (!origin || !w) return;
+          set({
+            origin: { ...origin, sha: commitSha, headBranch: branch, fingerprints: fingerprintAll(await readTextFiles(w)) },
+          });
+          appendTerminal(`[publish] ${origin.owner}/${origin.repo}@${branch} → ${commitSha.slice(0, 7)}\n`);
+        },
+
         async exportZip() {
           const w = await ensureWs();
           if (!w) return null;
-          const files: { path: string; content: string }[] = [];
-          for (const e of await w.listFiles()) {
-            if (!isTextPath(e.path)) continue;
-            try {
-              files.push({ path: e.path, content: await w.readFile(e.path) });
-            } catch {
-              /* skip unreadable */
-            }
-          }
-          const bytes = buildZip(files);
+          const bytes = buildZip(await readTextFiles(w));
           return new Blob([bytes.buffer as ArrayBuffer], { type: "application/zip" });
         },
 

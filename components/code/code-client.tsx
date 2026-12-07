@@ -18,8 +18,10 @@ import {
   PanelRightClose,
   FolderOpen,
   Download,
+  GitBranch,
 } from "lucide-react";
 import { ImportDialog } from "@/components/code/import-dialog";
+import { PublishDialog } from "@/components/code/publish-dialog";
 import { CodeEditor } from "@/components/code/editor";
 import { FileTree } from "@/components/code/file-tree";
 import { Terminal } from "@/components/code/terminal";
@@ -123,6 +125,8 @@ export function CodeClient() {
   const [previewNonce, setPreviewNonce] = React.useState(0);
   const [agentOpen, setAgentOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
+  const [publishOpen, setPublishOpen] = React.useState(false);
+  const origin = useCodeStore((s) => s.origin);
   const exportZip = useCodeStore((s) => s.exportZip);
   const downloadWorkspace = React.useCallback(async () => {
     const blob = await exportZip();
@@ -361,6 +365,17 @@ export function CodeClient() {
               <FolderOpen className="size-4" />
               <span className="hidden sm:inline">Open</span>
             </Button>
+            {origin && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setPublishOpen(true)}
+                title={`Publish changes to ${origin.owner}/${origin.repo}`}
+              >
+                <GitBranch className="size-4" />
+                <span className="hidden sm:inline">Publish</span>
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon-sm"
@@ -550,6 +565,7 @@ export function CodeClient() {
         )}
       </AnimatePresence>
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
+      <PublishDialog open={publishOpen} onOpenChange={setPublishOpen} />
     </div>
   );
 }
