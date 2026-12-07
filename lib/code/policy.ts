@@ -36,6 +36,7 @@ export const POLICY_TOOLS = [
   "list_files",
   "grep",
   "glob",
+  "web_fetch",
   "write_file",
   "edit_file",
   "delete_file",
@@ -44,8 +45,16 @@ export const POLICY_TOOLS = [
   "spawn_subagent",
 ] as const;
 
+/**
+ * Tools that ask unless the user has chosen otherwise. web_fetch is the one
+ * tool that sends something out of the workspace — a URL the model picked,
+ * which a prompt-injected page could use to carry workspace contents out in a
+ * query string — so, like Claude Code's WebFetch, it asks first by default.
+ */
+export const ASK_BY_DEFAULT: Partial<Record<string, PolicyDecision>> = { web_fetch: "ask" };
+
 export const DEFAULT_POLICY: ToolPolicy = Object.fromEntries(
-  POLICY_TOOLS.map((t) => [t, "allow" as PolicyDecision]),
+  POLICY_TOOLS.map((t) => [t, ASK_BY_DEFAULT[t] ?? ("allow" as PolicyDecision)]),
 );
 
 export const DEFAULT_HOOKS: Hook[] = [
@@ -90,7 +99,7 @@ function safeRegex(src: string): RegExp | null {
 }
 
 export function policyFor(policy: ToolPolicy | undefined, tool: string): PolicyDecision {
-  return policy?.[tool] ?? "allow";
+  return policy?.[tool] ?? ASK_BY_DEFAULT[tool] ?? "allow";
 }
 
 /** First enabled pre-hook that blocks this call, or null. */

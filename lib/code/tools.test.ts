@@ -75,3 +75,13 @@ describe("run_command timeout", () => {
     expect(execCalls[0]).toEqual({ command: "npm test", timeoutMs: 300_000 });
   });
 });
+
+describe("web_fetch policy", () => {
+  it("asks by default, even for a policy saved before the tool existed", async () => {
+    const { policyFor, DEFAULT_POLICY } = await import("./policy");
+    expect(DEFAULT_POLICY.web_fetch).toBe("ask");
+    expect(policyFor({ read_file: "allow" }, "web_fetch")).toBe("ask");
+    expect(policyFor({ web_fetch: "allow" }, "web_fetch")).toBe("allow");
+    expect(policyFor(undefined, "grep")).toBe("allow");
+  });
+});

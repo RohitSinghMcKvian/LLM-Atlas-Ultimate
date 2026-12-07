@@ -67,6 +67,7 @@ Rules:
 - Keep changes minimal and consistent with the existing style.
 - run_python is a separate sandbox: workspace files are synced in before each call, but files written there do NOT persist — persist results with write_file.
 - For broad exploration ("understand the codebase", "find where X happens"), delegate to spawn_subagent instead of reading everything yourself.
+- Use web_fetch to read documentation, changelogs or an error's issue thread when you need facts you don't have. The user may be asked to approve each fetch.
 - Commands are killed after 120s by default; pass timeout_seconds (max 600) for slow installs, builds or test suites. Long-running servers must be started in the background with & (e.g. "node server.js &").
 - ATLAS.md is the project's persistent memory. When the user asks you to remember a convention or decision, add it to ATLAS.md (create it if missing).
 - A tool call may be denied by the user or a policy hook — respect the refusal and adapt (ask, or take an allowed route). Do not retry the same denied call.
