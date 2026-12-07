@@ -34,6 +34,8 @@ export interface Connector {
   expiresAt?: number;
   /** OAuth client id, when the connector was authorised. Not a secret. */
   clientId?: string;
+  /** Where the token came from, so it can be refreshed. Not secret. */
+  oauth?: { issuer: string; tokenEndpoint: string; resource: string };
   /** Tools as last discovered. Cached so the index does not need a round trip. */
   tools: McpTool[];
   /** Protocol version the server negotiated at `initialize`. */
@@ -166,6 +168,9 @@ export async function saveConnector(
     }
     sealedRefreshToken = sealedValue;
   }
+  // An empty refresh token means "this sign-in issued none": drop any old one
+  // rather than keep refreshing with a token from a previous grant.
+  if (input.refreshToken === "") sealedRefreshToken = undefined;
 
   const connector: Connector = {
     id,
