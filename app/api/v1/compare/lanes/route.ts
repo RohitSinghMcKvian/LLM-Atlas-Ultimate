@@ -16,6 +16,7 @@ import { MAX_CONTINUATIONS, RESUME_INSTRUCTION, shouldContinue, stitch } from "@
 const MIN_CONTINUATION_TOKENS = 128;
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import { MAX_LANES, type LaneEvent } from "@/lib/compare/types";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,6 +75,9 @@ const DEFAULT_SYSTEM =
   "instead. Do not mention that other models are answering the same question.";
 
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();

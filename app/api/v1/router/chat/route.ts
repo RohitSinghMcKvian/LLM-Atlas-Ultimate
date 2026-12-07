@@ -9,6 +9,7 @@ import {
 } from "@/lib/router";
 import { sse, SSE_HEADERS } from "@/lib/router/sse";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,6 +49,9 @@ interface Body {
 }
 
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();

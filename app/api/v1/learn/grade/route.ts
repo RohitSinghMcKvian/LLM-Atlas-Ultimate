@@ -7,6 +7,7 @@ import {
   parseGrade,
 } from "@/lib/learn/grading";
 import { getExercise, lessonForExercise } from "@/lib/learn/curriculum";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,6 +33,9 @@ const MAX_SUBMISSION_CHARS = 12_000;
  * scores rendering one by one would invite reading a result that isn't final.
  */
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();

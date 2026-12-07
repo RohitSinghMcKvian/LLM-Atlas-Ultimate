@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { getProviderRuntime, type UserKeys } from "@/lib/router";
 import type { ProviderId } from "@/lib/catalog/types";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,6 +30,9 @@ interface Body {
 const EMBEDDINGS_PROVIDERS: ProviderId[] = ["nvidia", "google", "local"];
 
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();

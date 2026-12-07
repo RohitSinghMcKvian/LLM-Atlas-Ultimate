@@ -10,6 +10,7 @@ import {
 } from "@/lib/compare/synthesis";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import type { EvidencePack, LaneState, SynthesisEvent } from "@/lib/compare/types";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,6 +39,9 @@ interface Body {
  * "it found none". The contract this replaces could not distinguish those.
  */
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();
