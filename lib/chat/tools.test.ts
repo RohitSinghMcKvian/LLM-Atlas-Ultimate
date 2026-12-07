@@ -1425,3 +1425,32 @@ describe("artifact tool", () => {
     });
   });
 });
+
+describe("web_fetch", () => {
+  it("rides the Web toggle", () => {
+    expect(toolDefsFor({ ...ALL, webSearch: true }).map((d) => d.function.name)).toContain("web_fetch");
+    expect(toolDefsFor({ ...ALL, webSearch: false }).map((d) => d.function.name)).not.toContain("web_fetch");
+  });
+
+  it("returns the page and a source for the citations strip", async () => {
+    const r = await executeTool("web_fetch", JSON.stringify({ url: "https://e.com/a" }), {
+      fetchPage: async () => ({
+        page: {
+          url: "https://e.com/a", finalUrl: "https://e.com/a", status: 200, title: "A page",
+          contentType: "text/html", text: "Readable body", truncated: false, totalChars: 13,
+        },
+      }),
+    });
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toContain("Readable body");
+    expect(r.sources).toEqual([{ title: "A page", url: "https://e.com/a", snippet: "Readable body" }]);
+  });
+
+  it("reports a refused fetch as an error", async () => {
+    const r = await executeTool("web_fetch", JSON.stringify({ url: "http://10.0.0.1" }), {
+      fetchPage: async () => ({ error: "That host resolves to a private address." }),
+    });
+    expect(r.isError).toBe(true);
+    expect(r.content).toMatch(/private address/);
+  });
+});
