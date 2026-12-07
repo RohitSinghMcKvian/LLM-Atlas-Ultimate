@@ -34,6 +34,8 @@ export interface Hook {
 export const POLICY_TOOLS = [
   "read_file",
   "list_files",
+  "grep",
+  "glob",
   "write_file",
   "edit_file",
   "delete_file",

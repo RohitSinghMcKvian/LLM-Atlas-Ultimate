@@ -35,10 +35,21 @@ import {
 } from "./policy";
 import type { Workspace } from "./workspace";
 import type { AgentRole } from "@/lib/engine/orchestrator";
+import { compactHistory, estimateTokens } from "@/lib/engine/context";
 
-export const MAX_ITERATIONS = 12;
-const PLAN_ITERATIONS = 8;
-const SUBAGENT_ITERATIONS = 6;
+/**
+ * Model round-trips per task. Claude Code has no fixed turn limit; it relies on
+ * compaction instead. A browser tab still needs a backstop against a model that
+ * loops, so this is a budget large enough for a real multi-file change, with
+ * in-run compaction (below) keeping the context inside the model's window.
+ */
+export const MAX_ITERATIONS = 40;
+/** Fraction of the context window at which the run compacts old tool output. */
+export const IN_RUN_COMPACT_AT = 0.6;
+const DEFAULT_CONTEXT_WINDOW = 128_000;
+const DEFAULT_MAX_OUTPUT = 8_192;
+const PLAN_ITERATIONS = 16;
+const SUBAGENT_ITERATIONS = 12;
 const MAX_MEMORY_CHARS = 8_000;
 const MAX_HOOK_OUTPUT = 2_000;
 
@@ -47,7 +58,7 @@ const EXECUTE_PROMPT = `You are Atlas Code, an autonomous coding agent working i
 Runtime: Node.js 20 via WebContainer (jsh shell — node, npm, ls, cat all work; npm install works but is slow) and Python 3 via Pyodide (run_python).
 
 Workflow:
-1. Orient: list_files, then read_file the files relevant to the task.
+1. Orient: list_files or glob to see the layout, grep to find where things are defined or used, then read_file only what's relevant. Large files come back in line windows; use offset/limit to page.
 2. Act: prefer edit_file for surgical changes (old_string must match the file exactly — read first). Use write_file for new files or full rewrites.
 3. Verify: run the code or tests with run_command (e.g. "npm test", "node index.js") after changing anything, and fix what breaks.
 
@@ -56,7 +67,7 @@ Rules:
 - Keep changes minimal and consistent with the existing style.
 - run_python is a separate sandbox: workspace files are synced in before each call, but files written there do NOT persist — persist results with write_file.
 - For broad exploration ("understand the codebase", "find where X happens"), delegate to spawn_subagent instead of reading everything yourself.
-- Long-running servers must be started in the background with & (e.g. "node server.js &") — foreground commands are killed after 60s.
+- Commands are killed after 120s by default; pass timeout_seconds (max 600) for slow installs, builds or test suites. Long-running servers must be started in the background with & (e.g. "node server.js &").
 - ATLAS.md is the project's persistent memory. When the user asks you to remember a convention or decision, add it to ATLAS.md (create it if missing).
 - A tool call may be denied by the user or a policy hook — respect the refusal and adapt (ask, or take an allowed route). Do not retry the same denied call.
 - When the task is complete, stop calling tools and reply with a short summary (2-4 sentences) of what changed and how you verified it.`;
@@ -64,7 +75,7 @@ Rules:
 const PLAN_PROMPT = `You are Atlas Code in PLAN MODE. Your job is to investigate the workspace and produce an implementation plan — you must NOT modify anything (your tools are read-only).
 
 Workflow:
-1. Investigate with list_files and read_file (delegate broad exploration to spawn_subagent).
+1. Investigate with list_files, glob, grep and read_file (delegate broad exploration to spawn_subagent).
 2. When you understand the task, reply with the final plan and stop calling tools.
 
 The plan must be markdown with:
@@ -75,7 +86,7 @@ The plan must be markdown with:
 
 Keep it tight and concrete; the user will approve it and you will then execute exactly this plan.`;
 
-const SUBAGENT_PROMPT = `You are a read-only research subagent inside the Atlas Code workspace. Investigate exactly what the task asks using list_files and read_file, then reply with a concise, information-dense report (facts, file paths, relevant code excerpts). You cannot modify anything. Do not ask questions — finish with your findings.`;
+const SUBAGENT_PROMPT = `You are a read-only research subagent inside the Atlas Code workspace. Investigate exactly what the task asks using list_files, glob, grep and read_file, then reply with a concise, information-dense report (facts, file paths, relevant code excerpts). You cannot modify anything. Do not ask questions — finish with your findings.`;
 
 /** UI-facing events emitted while the agent works. */
 export type AgentUiEvent =
@@ -94,6 +105,7 @@ export type AgentUiEvent =
       change?: ChangeRecord;
     }
   | { type: "done"; summary?: string }
+  | { type: "compacted"; beforeTokens: number; afterTokens: number }
   | { type: "error"; message: string; code?: string };
 
 const uid = () =>
@@ -126,6 +138,10 @@ export interface AgentRunOptions {
   /** 0 = main agent (default); 1 = subagent (read-only, no nesting). */
   depth?: number;
   maxIterations?: number;
+  /** The model's context window in tokens; drives in-run compaction. */
+  contextWindow?: number;
+  /** max_tokens per model turn (from the catalog's maxOutput). */
+  maxOutputTokens?: number;
 
   // ── Depth v2 seams (additive; absent ⇒ pre-v2 behavior) ──────────────────
   /** Replace the built-in phase prompt (ATLAS.md is still appended). */
@@ -304,6 +320,22 @@ async function runToolCall(
 }
 
 /**
+ * Compact the run's history when it passes IN_RUN_COMPACT_AT of the window,
+ * keeping the latest turns verbatim. Returns null when no compaction was
+ * needed or none helped. Exported for tests.
+ */
+export function compactInRun(
+  history: RouterMsg[],
+  contextWindow: number,
+): { history: RouterMsg[]; beforeTokens: number; afterTokens: number } | null {
+  const budget = contextWindow * IN_RUN_COMPACT_AT;
+  if (estimateTokens(history) <= budget) return null;
+  const res = compactHistory(history, { keepLastTurns: 8, maxToolResultChars: 300 });
+  if (!res.compacted || res.afterTokens >= res.beforeTokens) return null;
+  return { history: res.history, beforeTokens: res.beforeTokens, afterTokens: res.afterTokens };
+}
+
+/**
  * Run one agent task to completion. Returns the updated conversation history
  * (WITHOUT the system prompt) so the next task keeps context.
  */
@@ -313,7 +345,9 @@ export async function runAgent(opts: AgentRunOptions): Promise<RouterMsg[]> {
     opts.maxIterations ?? (opts.mode === "plan" ? PLAN_ITERATIONS : MAX_ITERATIONS);
   const tools = toolset(opts);
 
-  const history: RouterMsg[] = [...opts.history, { role: "user", content: goal }];
+  let history: RouterMsg[] = [...opts.history, { role: "user", content: goal }];
+  const ctxWindow = opts.contextWindow && opts.contextWindow > 0 ? opts.contextWindow : DEFAULT_CONTEXT_WINDOW;
+  const maxTokens = Math.max(1024, Math.min(opts.maxOutputTokens ?? DEFAULT_MAX_OUTPUT, 32_768));
   const messages = (): RouterMsg[] => [
     { role: "system", content: systemPrompt(opts) },
     ...history,
@@ -324,6 +358,19 @@ export async function runAgent(opts: AgentRunOptions): Promise<RouterMsg[]> {
       // Steering seam: queued user messages join at the loop boundary.
       const injected = opts.injectMessages?.() ?? [];
       for (const m of injected) history.push(m);
+
+      // In-run compaction: a long task fills the window with tool output it
+      // has already consumed. Reduce older tool results to references (the
+      // agent can re-read on demand) before the request would overflow.
+      const compacted = compactInRun(history, ctxWindow);
+      if (compacted) {
+        history = compacted.history;
+        onEvent({
+          type: "compacted",
+          beforeTokens: compacted.beforeTokens,
+          afterTokens: compacted.afterTokens,
+        });
+      }
 
       const asstId = uid();
       onEvent({ type: "assistant_start", id: asstId });
@@ -338,7 +385,7 @@ export async function runAgent(opts: AgentRunOptions): Promise<RouterMsg[]> {
           modelId,
           messages: messages(),
           temperature: 0.2,
-          maxTokens: 4096,
+          maxTokens,
           tools,
           toolChoice: "auto",
         },

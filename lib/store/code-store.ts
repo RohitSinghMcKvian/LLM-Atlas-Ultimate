@@ -13,6 +13,7 @@ import {
 } from "@/lib/code/policy";
 import { codeSessionsRepo, type CodeSessionMeta } from "@/lib/code/sessions";
 import { getModelById } from "@/lib/catalog";
+import { outputBudget } from "@/lib/chat/continuation";
 import type { ChatMessage as RouterMsg } from "@/lib/router";
 import type { ChangeRecord } from "@/lib/code/tools";
 import type { TermLine } from "@/components/code/terminal";
@@ -695,6 +696,15 @@ export const useCodeStore = create<CodeState>()(
                 case "done":
                   onDone(ev.summary ?? "");
                   break;
+                case "compacted":
+                  pushTrace({
+                    kind: "compaction",
+                    id: uid(),
+                    beforeTokens: ev.beforeTokens,
+                    afterTokens: ev.afterTokens,
+                    note: "compacted older tool output mid-run",
+                  });
+                  break;
                 case "error":
                   pushTrace({
                     kind: "system",
@@ -753,6 +763,8 @@ export const useCodeStore = create<CodeState>()(
               extraTools: run.extraTools,
               onCustomTool: run.onCustomTool,
               maxIterations: run.maxIterations,
+              contextWindow: getModelById(get().modelId)?.contextWindow,
+              maxOutputTokens: outputBudget(getModelById(get().modelId)?.maxOutput),
               roles,
               // A.6: queued user messages join at the next model iteration.
               injectMessages: run.readonly
