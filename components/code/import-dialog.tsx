@@ -44,7 +44,7 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const apply = async (imported: ImportedFiles) => {
     if (imported.files.length === 0) throw new Error("No readable text files were found.");
-    const res = await importFiles(imported.files, imported.summary, replace ? "replace" : "merge");
+    const res = await importFiles(imported.files, imported.summary, replace ? "replace" : "merge", imported.origin);
     setDone(`${imported.summary}${res.failed ? ` ${res.failed} could not be written.` : ""}`);
   };
 
