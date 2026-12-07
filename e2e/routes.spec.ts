@@ -33,8 +33,10 @@ for (const { path, heading } of PAGES) {
     const res = await page.goto(path);
     expect(res?.status()).toBe(200);
     if (heading) await expect(page.getByRole("heading", { level: 1 }).first()).toHaveText(heading);
-    // Let effects and lazy chunks run before judging the console.
-    await page.waitForLoadState("networkidle");
+    // Let effects and lazy chunks run before judging the console. Bounded,
+    // because some pages never go network-idle by design: /code boots a
+    // WebContainer that holds a connection to stackblitz.com open.
+    await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
     expectNoErrors(pageErrors);
   });
 }
