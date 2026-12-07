@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { getProfile } from "@/lib/auth/session";
 import { CatalogSyncCard } from "@/components/admin/catalog-sync-card";
+import { PlanGrantsCard } from "@/components/admin/plan-grants-card";
 
 export const metadata: Metadata = { title: "Admin" };
 export const dynamic = "force-dynamic";
@@ -61,6 +62,9 @@ export default async function AdminPage() {
       {/* Built, not planned. */}
       <div className="mt-8">
         <CatalogSyncCard />
+      </div>
+      <div className="mt-4">
+        <PlanGrantsCard />
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
