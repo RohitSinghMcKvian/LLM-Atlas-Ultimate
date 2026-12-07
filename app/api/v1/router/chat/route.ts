@@ -10,6 +10,8 @@ import {
 import { sse, SSE_HEADERS } from "@/lib/router/sse";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
 import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { checkAllowance, planLimitResponse, plansEnforced } from "@/lib/billing/entitle";
+import { messagesText, startMeter } from "@/lib/billing/meter";
 import { readUserKeys } from "@/lib/router/user-keys";
 import { RateLimiter, callerKey } from "@/lib/compare/rate-limit";
 
@@ -144,6 +146,25 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Plan allowance: a signed-in user's calls on the operator's keys spend
+  // from their plan. BYOK calls are never blocked here (and record as BYOK).
+  const userId = access.user?.id ?? null;
+  if (userId && operatorFunded && plansEnforced()) {
+    const check = await checkAllowance(userId).catch(() => null);
+    // A store outage must not take chat down with it; the rate limiter above
+    // still bounds the damage.
+    if (check && !check.ok) return planLimitResponse(check);
+  }
+  const meter = startMeter({
+    userId,
+    route: "router/chat",
+    vertical: "develop",
+    modelId: body.modelId,
+    provider: providerId,
+    byok: !operatorFunded,
+    promptText: messagesText(body.messages),
+  });
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -170,7 +191,10 @@ export async function POST(req: NextRequest) {
         })) {
           // `delta` is kept for back-compat with existing chat/playground/
           // compare clients; the richer events are additive.
-          if (ev.type === "token") send({ type: "delta", text: ev.text });
+          if (ev.type === "token") {
+            meter.output(ev.text);
+            send({ type: "delta", text: ev.text });
+          }
           else if (ev.type === "reasoning") send({ type: "reasoning", text: ev.text });
           // Images are already validated and size-capped by lib/router/images.ts;
           // the route only forwards them.
@@ -178,13 +202,18 @@ export async function POST(req: NextRequest) {
             send({ type: "image", url: ev.image.url, mime: ev.image.mime });
           else if (ev.type === "tool_call")
             send({ type: "tool_call", ...ev.call });
-          else if (ev.type === "usage") send({ type: "usage", ...ev.usage });
+          else if (ev.type === "usage") {
+            meter.usage(ev.usage);
+            send({ type: "usage", ...ev.usage });
+          }
           else if (ev.type === "done")
             send({ type: "done", finishReason: ev.finishReason });
           // Free models can fall through to a backup provider mid-request
           // (first choice 429/5xx) — correct the earlier optimistic meta.
-          else if (ev.type === "provider")
+          else if (ev.type === "provider") {
+            meter.provider(ev.provider);
             send({ type: "meta", provider: ev.provider });
+          }
           // The route rejected `tools` and the request was retried without them.
           // Forwarded so the client can tell the user AND remember it, rather
           // than paying for the same rejection on every subsequent turn.
@@ -199,6 +228,7 @@ export async function POST(req: NextRequest) {
           code: err.code ?? "upstream_error",
         });
       } finally {
+        await meter.finish();
         controller.close();
       }
     },
