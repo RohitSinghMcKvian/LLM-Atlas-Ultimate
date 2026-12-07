@@ -69,8 +69,11 @@ export interface BillingProvider {
    * and must run before the body is parsed or trusted in any way.
    */
   verifyWebhook(rawBody: string, headers: Headers): Promise<boolean>;
-  /** Parse a verified body into normalised events. */
-  parseWebhook(rawBody: string): BillingEvent[];
+  /**
+   * Parse a verified body into normalised events. `headers` is passed for
+   * providers that carry the event id in a header (Razorpay).
+   */
+  parseWebhook(rawBody: string, headers?: Headers): BillingEvent[];
 }
 
 /** Statuses that grant the paid plan. `past_due` keeps access during dunning. */
