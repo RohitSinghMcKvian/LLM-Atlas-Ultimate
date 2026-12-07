@@ -14,11 +14,14 @@ import {
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { ModelLifecycleBadge } from "@/components/catalog/model-lifecycle-badge";
+import { SyncPill } from "@/components/catalog/catalog-updates";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { unavailableReason, type Availability } from "@/lib/catalog/availability";
 import { PROVIDERS, producesImages, type CatalogModel, type ProviderId } from "@/lib/catalog";
+import { laneHeadroom, useQuota } from "@/lib/hooks/use-quota";
 import { browseModels, type AccessTab, type BrowseRow } from "@/lib/catalog/search";
 import { useCatalogSnapshotLive } from "@/lib/hooks/use-catalog-snapshot";
 import { useInfiniteReveal } from "@/lib/hooks/use-infinite-reveal";
@@ -143,6 +146,10 @@ export function ModelBrowser({
             placeholder={`Search ${snapshot.models.length} models by name, brand, or capability…`}
             className="h-8 border-0 bg-transparent px-0 focus-visible:ring-0"
           />
+          {/* Freshness belongs beside the catalogue itself: this dialog is where
+              someone goes when the model they expected is not in the picker, and
+              "synced 4h ago, 3 new" is usually the answer. */}
+          <SyncPill className="hidden shrink-0 sm:inline-flex" />
           <button
             onClick={() => onOpenChange(false)}
             className="rounded-lg p-1 text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground"
@@ -353,6 +360,7 @@ const ModelRow = React.memo(function ModelRow({
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
             <span className="truncate text-sm font-medium text-foreground">{model.name}</span>
+            <ModelLifecycleBadge model={model} compact className="shrink-0" />
             {active && <Check className="size-3.5 shrink-0 text-action" />}
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
@@ -395,26 +403,41 @@ const ModelRow = React.memo(function ModelRow({
   );
 });
 
+/**
+ * The remaining free allowance, shown ONLY when it is running out — see the
+ * twin of this component in `components/shell/model-switcher-body.tsx`. The two
+ * badge implementations are separate by history, so both need the change.
+ */
+function FreeHeadroom({ provider }: { provider: ProviderId }) {
+  const { lanes } = useQuota();
+  const head = laneHeadroom(lanes, provider);
+  if (!head || !head.low) return null;
+  return (
+    <span className="tabular-nums opacity-80"> · {head.remaining.toLocaleString("en-US")} left</span>
+  );
+}
+
 /** What it costs, and via which provider — the answer the user is really after. */
 function AccessBadge({ availability }: { availability: Availability }) {
   if (availability.kind === "free") {
     const via = PROVIDERS[availability.route.provider]?.short ?? availability.route.provider;
     return (
-      <Badge variant="success" className="shrink-0">
+      <Badge variant="accent" className="shrink-0">
         Free · {via}
+        <FreeHeadroom provider={availability.route.provider} />
       </Badge>
     );
   }
   if (availability.kind === "your_key") {
     return (
-      <Badge variant="accent" className="shrink-0">
+      <Badge variant="primary" className="shrink-0">
         Your key
       </Badge>
     );
   }
   if (availability.kind === "needs_key") {
     return (
-      <Badge variant="accent" className="shrink-0">
+      <Badge variant="primary" className="shrink-0">
         Needs key
       </Badge>
     );
