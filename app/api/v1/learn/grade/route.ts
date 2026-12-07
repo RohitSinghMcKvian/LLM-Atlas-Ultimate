@@ -1,13 +1,14 @@
 import { NextRequest } from "next/server";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
 import { completeChat, RouterError } from "@/lib/router";
+import { readUserKeys } from "@/lib/router/user-keys";
 import {
   GRADER_SYSTEM,
   buildGraderPrompt,
   parseGrade,
 } from "@/lib/learn/grading";
 import { getExercise, lessonForExercise } from "@/lib/learn/curriculum";
-import { guardApi } from "@/lib/auth/api-guard";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +34,7 @@ const MAX_SUBMISSION_CHARS = 12_000;
  * scores rendering one by one would invite reading a result that isn't final.
  */
 export async function POST(req: NextRequest) {
-  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
   if (!access.ok) return access.response;
 
   let body: Body;
@@ -77,7 +78,7 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "modelId is required" }, { status: 400 });
   }
 
-  const userKey = req.headers.get("x-openrouter-key")?.trim();
+  const userKeys = readUserKeys(req.headers);
 
   try {
     const raw = await completeChat({
@@ -101,7 +102,7 @@ export async function POST(req: NextRequest) {
       maxTokens: 1400,
       responseFormat: { type: "json_object" },
       signal: req.signal,
-      userKeys: userKey ? { openrouter: userKey } : undefined,
+      userKeys,
     });
 
     const result = parseGrade(raw, exercise.rubric);

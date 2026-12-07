@@ -16,7 +16,8 @@ import { MAX_CONTINUATIONS, RESUME_INSTRUCTION, shouldContinue, stitch } from "@
 const MIN_CONTINUATION_TOKENS = 128;
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import { MAX_LANES, type LaneEvent } from "@/lib/compare/types";
-import { guardApi } from "@/lib/auth/api-guard";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,7 +76,7 @@ const DEFAULT_SYSTEM =
   "instead. Do not mention that other models are answering the same question.";
 
 export async function POST(req: NextRequest) {
-  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
   if (!access.ok) return access.response;
 
   let body: Body;
@@ -121,8 +122,7 @@ export async function POST(req: NextRequest) {
   await getCatalogSnapshot();
 
   // BYOK, forwarded per request. Never logged, never persisted.
-  const orKey = req.headers.get("x-openrouter-key") ?? undefined;
-  const userKeys: UserKeys = orKey ? { openrouter: orKey } : {};
+  const userKeys: UserKeys = readUserKeys(req.headers);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

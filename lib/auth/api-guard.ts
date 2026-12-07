@@ -43,9 +43,23 @@ export function apiAuthMode(raw: string | undefined = process.env.ATLAS_REQUIRE_
   return "off";
 }
 
+/**
+ * Headers that carry the caller's own model key: the legacy OpenRouter header
+ * and one `x-atlas-key-<provider>` header per provider (lib/router/user-keys).
+ * A trailing `*` matches any header with that prefix.
+ */
+export const MODEL_KEY_HEADERS = ["x-openrouter-key", "x-atlas-key-*"] as const;
+
 /** True when any of `headers` carries a non-empty value on the request. */
 export function carriesUserKey(req: Request, headers: readonly string[]): boolean {
-  return headers.some((h) => Boolean(req.headers.get(h)?.trim()));
+  return headers.some((h) => {
+    if (!h.endsWith("*")) return Boolean(req.headers.get(h)?.trim());
+    const prefix = h.slice(0, -1).toLowerCase();
+    for (const [name, value] of req.headers) {
+      if (name.toLowerCase().startsWith(prefix) && value.trim()) return true;
+    }
+    return false;
+  });
 }
 
 /** Whether a caller with this session and key situation needs to sign in. */

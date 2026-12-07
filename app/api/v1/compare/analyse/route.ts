@@ -4,7 +4,8 @@ import { getCatalogSnapshot } from "@/lib/catalog/store";
 import { buildJudgePrompt, JUDGE_SYSTEM, judgeSchema, parseJudgeScores } from "@/lib/compare/judge";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import type { EvidencePack, LaneState, Rubric } from "@/lib/compare/types";
-import { guardApi } from "@/lib/auth/api-guard";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ interface Body {
  * rubric rather than asked for, so the number cannot disagree with its parts.
  */
 export async function POST(req: NextRequest) {
-  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
   if (!access.ok) return access.response;
 
   let body: Body;
@@ -61,8 +62,7 @@ export async function POST(req: NextRequest) {
 
   await getCatalogSnapshot();
 
-  const orKey = req.headers.get("x-openrouter-key") ?? undefined;
-  const userKeys: UserKeys = orKey ? { openrouter: orKey } : {};
+  const userKeys: UserKeys = readUserKeys(req.headers);
 
   const { prompt, mapping, labels } = buildJudgePrompt({
     task: body.task,

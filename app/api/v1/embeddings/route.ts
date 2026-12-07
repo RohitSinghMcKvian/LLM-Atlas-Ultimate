@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { getProviderRuntime, type UserKeys } from "@/lib/router";
 import type { ProviderId } from "@/lib/catalog/types";
-import { guardApi } from "@/lib/auth/api-guard";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,7 +31,7 @@ interface Body {
 const EMBEDDINGS_PROVIDERS: ProviderId[] = ["nvidia", "google", "local"];
 
 export async function POST(req: NextRequest) {
-  const access = await guardApi(req, { userKeyHeaders: ["x-openrouter-key"] });
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
   if (!access.ok) return access.response;
 
   let body: Body;
@@ -47,8 +48,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const orKey = req.headers.get("x-openrouter-key")?.trim();
-  const userKeys: UserKeys = orKey ? { openrouter: orKey } : {};
+  const userKeys: UserKeys = readUserKeys(req.headers);
 
   // Pick the requested provider, else the first one that is actually configured.
   const providerId =

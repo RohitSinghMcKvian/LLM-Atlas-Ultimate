@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiAuthMode, carriesUserKey, guardApi, needsSignIn } from "./api-guard";
+import { MODEL_KEY_HEADERS, apiAuthMode, carriesUserKey, guardApi, needsSignIn } from "./api-guard";
 
 const user = { id: "u1", email: "a@example.com" };
 const req = (headers: Record<string, string> = {}) =>
@@ -41,6 +41,12 @@ describe("carriesUserKey", () => {
     expect(carriesUserKey(req({ "x-openrouter-key": "  " }), ["x-openrouter-key"])).toBe(false);
     expect(carriesUserKey(req({ "x-openrouter-key": "sk" }), ["x-openrouter-key"])).toBe(true);
     expect(carriesUserKey(req({ "x-other": "sk" }), ["x-openrouter-key"])).toBe(false);
+  });
+
+  it("matches per-provider key headers by prefix", () => {
+    expect(carriesUserKey(req({ "x-atlas-key-groq": "gsk" }), MODEL_KEY_HEADERS)).toBe(true);
+    expect(carriesUserKey(req({ "x-atlas-key-groq": " " }), MODEL_KEY_HEADERS)).toBe(false);
+    expect(carriesUserKey(req({ "x-atlas-other": "v" }), MODEL_KEY_HEADERS)).toBe(false);
   });
 });
 
