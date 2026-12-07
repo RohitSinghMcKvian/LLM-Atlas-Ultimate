@@ -28,6 +28,7 @@ import { MAX_TASKS, WORKSPACE_ROOT, type WorkspaceTask } from "./workspace/types
 import type { ExecFile, ExecRuntime } from "./exec/runtime";
 
 import { ATLAS_TOOLS, type AtlasToolPorts } from "@/lib/tools/atlas";
+import { fetchPage, formatPageForModel, FETCH_MAX_CHARS, type FetchedPage } from "@/lib/web/fetch";
 
 /**
  * Tool registry for Atlas Chat.
@@ -78,6 +79,15 @@ export interface ToolContext {
    * rounds rephrasing a query that was never the problem.
    */
   search?: (query: string, count: number) => Promise<{ sources: WebSource[]; error?: string }>;
+  /**
+   * Fetch one page's readable text. Defaults to `/api/v1/fetch`; injectable so
+   * the tool is testable without a server.
+   */
+  fetchPage?: (
+    url: string,
+    maxChars: number | undefined,
+    signal?: AbortSignal,
+  ) => Promise<{ page?: FetchedPage; error?: string }>;
   /** Concatenated knowledge of the active project, when one is attached. */
   projectFiles?: { name: string; text: string }[];
   /** The conversation in progress, excluded from past-chat search results. */
@@ -284,6 +294,36 @@ const webSearch = defineTool({
       .map((s, i) => `[${i + 1}] ${s.title}\n${s.url}\n${s.snippet}`)
       .join("\n\n");
     return { content, sources };
+  },
+});
+
+// ── web_fetch ───────────────────────────────────────────────────────────────
+
+const webFetch = defineTool({
+  name: "web_fetch",
+  description:
+    "Fetch a public web page (http/https) and return its readable text. Use it to read a " +
+    "page from search results, documentation, a changelog or a URL the user gave, when the " +
+    "snippet is not enough. Cite it like a search result. Private and local addresses are refused.",
+  schema: z.object({
+    url: z.string().min(1).max(2000).describe("Absolute http(s) URL."),
+    max_chars: z
+      .number()
+      .int()
+      .min(1000)
+      .max(FETCH_MAX_CHARS)
+      .optional()
+      .describe("Max characters of page text to return (default 20000)."),
+  }),
+  async execute({ url, max_chars }, ctx) {
+    const run = ctx.fetchPage ?? fetchPage;
+    const { page, error } = await run(url, max_chars, ctx.signal);
+    if (!page) return { content: `Could not fetch ${url}: ${error ?? "unknown error"}`, isError: true };
+    const snippet = page.text.replace(/\s+/g, " ").slice(0, 240);
+    return {
+      content: formatPageForModel(page),
+      sources: [{ title: page.title || page.finalUrl, url: page.finalUrl, snippet }],
+    };
   },
 });
 
@@ -991,6 +1031,7 @@ const runPython = defineTool({
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- heterogeneous schemas
 const REGISTRY: ChatTool<any>[] = [
   webSearch,
+  webFetch,
   listProjectFiles,
   readProjectFile,
   artifact,
@@ -1115,7 +1156,8 @@ export interface ToolAvailability {
  */
 export function toolDefsFor(opts: ToolAvailability): ToolDef[] {
   const allowed = REGISTRY.filter((t) => {
-    if (t.name === "web_search") return opts.webSearch;
+    // Same toggle as search: both make outbound requests the user opted into.
+    if (t.name === "web_search" || t.name === "web_fetch") return opts.webSearch;
     if (t.name.includes("project")) return opts.hasProject;
     if (t.name === "memory" || t.name === "search_past_chats") return opts.memory;
     // Offering `skill` with nothing installed only invites a call that can

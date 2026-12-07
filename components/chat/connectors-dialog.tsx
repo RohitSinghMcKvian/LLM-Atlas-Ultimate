@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, Loader2, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, KeyRound, Loader2, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -18,7 +18,9 @@ import {
   updateConnector,
   type Connector,
 } from "@/lib/mcp/registry";
-import { connectAndDiscover } from "@/lib/mcp/client";
+import { connectAndDiscover, NEEDS_SIGN_IN } from "@/lib/mcp/client";
+import { openSignInWindow, signInConnector } from "@/lib/mcp/oauth-flow";
+import { getConnector } from "@/lib/mcp/registry";
 import { isFailure, namespacedToolName } from "@/lib/mcp/protocol";
 import { setRule, type ApprovalRule } from "@/lib/mcp/approval";
 import { cn, timeAgo } from "@/lib/utils";
@@ -39,6 +41,7 @@ export function ConnectorsDialog({
   const [token, setToken] = React.useState("");
   const [busy, setBusy] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [clientIds, setClientIds] = React.useState<Record<string, string>>({});
 
   const reload = React.useCallback(() => {
     void listConnectors()
@@ -64,7 +67,17 @@ export function ConnectorsDialog({
       // problem the user should learn about now, not on their next message.
       const result = await connectAndDiscover(saved);
       if (isFailure(result)) {
-        setError(result.error);
+        if (result.error === NEEDS_SIGN_IN) {
+          // Saved, and the server wants OAuth: show it in the list with its
+          // Sign in button. The popup needs a fresh click, so it can't open here.
+          setAdding(false);
+          setName("");
+          setUrl("");
+          setToken("");
+          setError(null);
+        } else {
+          setError(result.error);
+        }
         reload();
         return;
       }
@@ -86,6 +99,26 @@ export function ConnectorsDialog({
       reload();
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function signIn(c: Connector) {
+    // Opened before any await so pop-up blockers treat it as the click's window.
+    const popup = openSignInWindow();
+    setBusy(c.id);
+    setError(null);
+    try {
+      await signInConnector(c, { popup, clientId: clientIds[c.id] });
+      const fresh = (await getConnector(c.id)) ?? c;
+      const result = await connectAndDiscover(fresh);
+      if (isFailure(result)) setError(result.error);
+    } catch (e) {
+      const message = (e as Error).message;
+      await updateConnector(c.id, { lastError: message });
+      setError(message);
+    } finally {
+      setBusy(null);
+      reload();
     }
   }
 
@@ -128,7 +161,7 @@ export function ConnectorsDialog({
               value={token}
               onChange={(e) => setToken(e.target.value)}
               type="password"
-              placeholder="Access token (optional)"
+              placeholder="Access token (optional — leave empty to sign in with OAuth)"
               spellCheck={false}
               className="h-9 w-full rounded-lg border border-border bg-surface-2/50 px-3 font-mono text-xs outline-none focus:border-action/40"
             />
@@ -209,6 +242,21 @@ export function ConnectorsDialog({
                       {timeAgo(c.updatedAt)}
                     </span>
                     <button
+                      onClick={() => void signIn(c)}
+                      title={c.sealedToken ? "Sign in again" : "Sign in"}
+                      aria-label={`Sign in to ${c.name}`}
+                      disabled={busy === c.id}
+                      className={cn(
+                        "inline-flex items-center gap-1 text-2xs",
+                        c.lastError === NEEDS_SIGN_IN
+                          ? "rounded bg-action/15 px-1.5 py-0.5 font-medium text-action"
+                          : "text-muted-foreground hover:text-action",
+                      )}
+                    >
+                      <KeyRound className="size-3.5" />
+                      {c.lastError === NEEDS_SIGN_IN && "Sign in"}
+                    </button>
+                    <button
                       onClick={() => void reconnect(c)}
                       title="Reconnect and refresh tools"
                       className="text-muted-foreground hover:text-action"
@@ -233,6 +281,16 @@ export function ConnectorsDialog({
 
                   {c.lastError && (
                     <p className="mt-1 pl-6 text-2xs text-danger">{c.lastError}</p>
+                  )}
+                  {c.lastError?.includes("client ID") && (
+                    <input
+                      value={clientIds[c.id] ?? c.clientId ?? ""}
+                      onChange={(e) => setClientIds((m) => ({ ...m, [c.id]: e.target.value }))}
+                      placeholder="OAuth client ID registered for Atlas"
+                      aria-label={`OAuth client ID for ${c.name}`}
+                      spellCheck={false}
+                      className="mt-1 ml-6 h-7 w-[calc(100%-1.5rem)] rounded-md border border-border bg-surface-2/50 px-2 font-mono text-2xs outline-none focus:border-action/40"
+                    />
                   )}
 
                   {c.tools.length > 0 && (
