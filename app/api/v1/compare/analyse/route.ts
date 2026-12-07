@@ -1,10 +1,12 @@
 import { NextRequest } from "next/server";
-import { completeChat, RouterError, type UserKeys } from "@/lib/router";
+import { completeChat, RouterError, type ChatMessage, type UserKeys } from "@/lib/router";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
 import { buildJudgePrompt, JUDGE_SYSTEM, judgeSchema, parseJudgeScores } from "@/lib/compare/judge";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import type { EvidencePack, LaneState, Rubric } from "@/lib/compare/types";
 import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { planGate } from "@/lib/billing/gate";
+import { messagesText, startMeter } from "@/lib/billing/meter";
 import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
@@ -64,6 +66,9 @@ export async function POST(req: NextRequest) {
 
   const userKeys: UserKeys = readUserKeys(req.headers);
 
+  const plan = await planGate(access.user?.id, [body.modelId], userKeys);
+  if (plan.blocked) return plan.blocked;
+
   const { prompt, mapping, labels } = buildJudgePrompt({
     task: body.task,
     rubric: body.rubric,
@@ -78,12 +83,21 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const messages: ChatMessage[] = [
+      { role: "system", content: JUDGE_SYSTEM },
+      { role: "user", content: prompt },
+    ];
+    const meter = startMeter({
+      userId: access.user?.id,
+      route: "compare/analyse",
+      vertical: "research",
+      modelId: body.modelId,
+      byok: !plan.operatorFunded(body.modelId),
+      promptText: messagesText(messages),
+    });
     const raw = await completeChat({
       modelId: body.modelId,
-      messages: [
-        { role: "system", content: JUDGE_SYSTEM },
-        { role: "user", content: prompt },
-      ],
+      messages,
       // Low but not zero: scoring is a judgement, and a fully greedy decode
       // makes a judge stickier on its first impression than it should be.
       temperature: 0.1,
@@ -95,6 +109,9 @@ export async function POST(req: NextRequest) {
       signal: req.signal,
       userKeys,
     });
+    // Usage is only reported on the streaming path; estimated from the text.
+    meter.output(raw);
+    await meter.finish();
 
     const scores = parseJudgeScores(raw, body.rubric, mapping, hasSources);
     return Response.json({

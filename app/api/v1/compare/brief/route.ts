@@ -1,9 +1,11 @@
 import { NextRequest } from "next/server";
-import { completeChat, RouterError, type UserKeys } from "@/lib/router";
+import { completeChat, RouterError, type ChatMessage, type UserKeys } from "@/lib/router";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
 import { BRIEF_SCHEMA, BRIEF_SYSTEM, briefPrompt, fallbackBrief, parseBrief } from "@/lib/compare/brief";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
 import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
+import { planGate } from "@/lib/billing/gate";
+import { messagesText, startMeter } from "@/lib/billing/meter";
 import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
@@ -62,13 +64,25 @@ export async function POST(req: NextRequest) {
 
   const userKeys: UserKeys = readUserKeys(req.headers);
 
+  const plan = await planGate(access.user?.id, [body.modelId], userKeys);
+  if (plan.blocked) return plan.blocked;
+
   try {
+    const messages: ChatMessage[] = [
+      { role: "system", content: BRIEF_SYSTEM },
+      { role: "user", content: briefPrompt(body.question, { web: body.web }) },
+    ];
+    const meter = startMeter({
+      userId: access.user?.id,
+      route: "compare/brief",
+      vertical: "research",
+      modelId: body.modelId,
+      byok: !plan.operatorFunded(body.modelId),
+      promptText: messagesText(messages),
+    });
     const raw = await completeChat({
       modelId: body.modelId,
-      messages: [
-        { role: "system", content: BRIEF_SYSTEM },
-        { role: "user", content: briefPrompt(body.question, { web: body.web }) },
-      ],
+      messages,
       temperature: 0.2,
       maxTokens: 800,
       // Structured output rather than the mandated-markdown-headings contract
@@ -77,6 +91,9 @@ export async function POST(req: NextRequest) {
       signal: req.signal,
       userKeys,
     });
+    // Usage is only reported on the streaming path; estimated from the text.
+    meter.output(raw);
+    await meter.finish();
 
     const brief = parseBrief(raw, body.question, body.modelId);
     return Response.json({ brief, fallback: false });
