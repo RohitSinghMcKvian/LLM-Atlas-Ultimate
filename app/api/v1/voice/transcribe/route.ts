@@ -4,6 +4,7 @@ import {
   isAllowedAudioType,
   sttProviderById,
 } from "@/lib/voice/providers";
+import { guardApi } from "@/lib/auth/api-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,6 +29,9 @@ export const dynamic = "force-dynamic";
 const TIMEOUT_MS = 30_000;
 
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: ["x-voice-key"] });
+  if (!access.ok) return access.response;
+
   let form: FormData;
   try {
     form = await req.formData();
