@@ -26,6 +26,7 @@ export const PROTECTED_PREFIXES = [
   "/prompt",
   "/bench",
   "/flow",
+  "/account",
 ] as const;
 
 /** Requires a session AND `role in ('admin','owner')`. */

@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Github, LogOut, Shield, KeyRound, Loader2 } from "lucide-react";
+import { Github, LogOut, Shield, KeyRound, Loader2, Gauge } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -128,6 +128,12 @@ export function AccountMenu({ className }: { className?: string }) {
             </Link>
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem asChild>
+          <Link href="/account">
+            <Gauge />
+            Plan and usage
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => setKeyModalOpen(true)}>
           <KeyRound />
           Atlas Vault · API keys
