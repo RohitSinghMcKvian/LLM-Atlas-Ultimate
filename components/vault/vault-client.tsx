@@ -18,7 +18,6 @@ import {
   ExternalLink,
   History,
   CircleCheck,
-  CircleDashed,
   Gift,
   CreditCard,
   ScrollText,
@@ -45,6 +44,9 @@ import {
 import { Reveal } from "@/components/motion/reveal";
 import { useMounted } from "@/lib/hooks/use-media-query";
 import { useProviders } from "@/lib/hooks/use-providers";
+import { useRouteEnv } from "@/lib/hooks/use-route-env";
+import { useCatalogSnapshot } from "@/lib/hooks/use-catalog-snapshot";
+import { pickerSections } from "@/lib/catalog/picker";
 import { useKeysStore, maskKey } from "@/lib/store/keys-store";
 import {
   useVaultStore,
@@ -124,7 +126,25 @@ interface KeyTestResult {
   isFreeTier?: boolean;
 }
 
+/**
+ * How many models each tier holds, right now, under the connected providers.
+ *
+ * Asked of `pickerSections`, so the numbers on this page are by construction the
+ * same ones the pickers show — a Vault that promises "62 free models" while the
+ * switcher offers 28 is worse than one that promises nothing.
+ */
+function useAccessCounts(): { free: number; byok: number } {
+  const snapshot = useCatalogSnapshot();
+  const env = useRouteEnv();
+  return React.useMemo(
+    () => pickerSections(env).counts,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snapshot, env],
+  );
+}
+
 function ByokKeyCard() {
+  const counts = useAccessCounts();
   const key = useKeysStore((s) => s.providerKeys.openrouter ?? "");
   const setKeyModalOpen = useKeysStore((s) => s.setKeyModalOpen);
   const clearProviderKey = useKeysStore((s) => s.clearProviderKey);
@@ -234,7 +254,7 @@ function ByokKeyCard() {
               {testing ? <Loader2 className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5" />}
               Test connection
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setKeyModalOpen(true)}>
+            <Button variant="ghost" size="sm" onClick={() => setKeyModalOpen(true, "openrouter")}>
               Update
             </Button>
             <Button
@@ -297,9 +317,12 @@ function ByokKeyCard() {
       ) : (
         <div className="mt-4 rounded-xl border border-dashed border-border bg-surface-2/40 p-4 text-center">
           <p className="text-sm text-muted-foreground">
-            No key connected. <span className="text-success">Open models still run free.</span>
+            No key connected.{" "}
+            <span className="text-accent">
+              {counts.free > 0 ? `${counts.free} models still run free.` : "Open models still run free."}
+            </span>
           </p>
-          <Button variant="primary" size="sm" className="mt-3" onClick={() => setKeyModalOpen(true)}>
+          <Button variant="primary" size="sm" className="mt-3" onClick={() => setKeyModalOpen(true, "openrouter")}>
             <KeyRound className="size-3.5" /> Connect OpenRouter key
           </Button>
         </div>
@@ -335,6 +358,7 @@ function ProvidersPanel() {
   const info = useProviders();
   const quota = useQuota();
   const keysPresent = useKeysStore((s) => s.keysPresent);
+  const counts = useAccessCounts();
 
   const quotaFor = React.useMemo(
     () => new Map(quota.lanes.map((l) => [l.id, l])),
@@ -368,12 +392,28 @@ function ProvidersPanel() {
         ))}
       </div>
 
+      {/* The deal, in numbers rather than adjectives. "Open models run free"
+          is true and says nothing; how many, and how many more a key would
+          unlock, is the thing someone deciding whether to connect one wants. */}
       <p className="mt-3 text-2xs text-muted-foreground">
-        {info.loading
-          ? "Checking operator configuration…"
-          : info.freeReady
-            ? "An operator provider is connected — open models run free for everyone."
-            : "No operator provider connected. Connect your own key above to run models."}
+        {info.loading ? (
+          "Checking operator configuration…"
+        ) : info.freeReady ? (
+          <>
+            <span className="font-medium text-accent">
+              {counts.free} models run free
+            </span>{" "}
+            on Atlas&apos;s own provider keys, within each lane&apos;s free allowance, with no key from you.{" "}
+            {counts.byok > 0 && (
+              <>
+                Connecting your own key adds {counts.byok} more, billed to your
+                account.
+              </>
+            )}
+          </>
+        ) : (
+          "No operator provider connected. Connect your own key above to run models."
+        )}
       </p>
     </Reveal>
   );
