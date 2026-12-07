@@ -3,6 +3,7 @@ import { completeChat, RouterError, type UserKeys } from "@/lib/router";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
 import { BRIEF_SCHEMA, BRIEF_SYSTEM, briefPrompt, fallbackBrief, parseBrief } from "@/lib/compare/brief";
 import { callerKey, compareLimiter } from "@/lib/compare/rate-limit";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
 import { readUserKeys } from "@/lib/router/user-keys";
 
 export const runtime = "nodejs";
@@ -35,6 +36,9 @@ interface Body {
  * against criteria the user can see are generic.
  */
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();
