@@ -9,6 +9,7 @@ import {
 } from "@/lib/router";
 import { sse, SSE_HEADERS } from "@/lib/router/sse";
 import { getCatalogSnapshot } from "@/lib/catalog/store";
+import { guardApi, MODEL_KEY_HEADERS } from "@/lib/auth/api-guard";
 import { readUserKeys } from "@/lib/router/user-keys";
 import { RateLimiter, callerKey } from "@/lib/compare/rate-limit";
 
@@ -70,6 +71,9 @@ interface Body {
 }
 
 export async function POST(req: NextRequest) {
+  const access = await guardApi(req, { userKeyHeaders: MODEL_KEY_HEADERS });
+  if (!access.ok) return access.response;
+
   let body: Body;
   try {
     body = await req.json();
