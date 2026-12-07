@@ -1,5 +1,6 @@
 "use client";
 
+import { reportAccessError } from "@/lib/billing/access-notice";
 import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -82,7 +83,9 @@ export function ExerciseBlock({ block }: { block: ExerciseBlock }) {
 
       const data = await res.json().catch(() => null);
       if (!res.ok) {
-        if (data?.error === "key_required" || res.status === 402) {
+        if (reportAccessError(res.status, data)) {
+          // The shell's dialog explains a plan limit or sign-in wall.
+        } else if (data?.error === "key_required" || res.status === 402) {
           setKeyModalOpen(true);
         }
         setError(

@@ -1,5 +1,6 @@
 "use client";
 
+import { isAccessCode } from "@/lib/billing/access-notice";
 import { useSurfaceContext } from "@/lib/agent/surface-context";
 import { playgroundSurface } from "@/lib/agent/surface-summaries";
 import * as React from "react";
@@ -256,7 +257,7 @@ export function PlaygroundClient({ initialPrompt }: { initialPrompt?: string }) 
           if ((e as Error).name === "AbortError") {
             // keep partial output
           } else if (e instanceof SSEHttpError) {
-            if (e.code === "key_required" || e.status === 402) setKeyModalOpen(true);
+            if (e.code === "key_required" || (e.status === 402 && !isAccessCode(e.code))) setKeyModalOpen(true);
             errorMsg = e.message;
           } else {
             errorMsg = (e as Error).message;

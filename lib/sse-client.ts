@@ -1,6 +1,7 @@
 "use client";
 
 import { beginRouterCall, type RouterCallRecorder } from "@/lib/router/telemetry";
+import { reportAccessError } from "@/lib/billing/access-notice";
 
 /** The one route whose traffic the Router page reports on. */
 const ROUTER_CHAT = "/api/v1/router/chat";
@@ -82,6 +83,9 @@ export async function* postSSE<T = any>(
       const j = await res.json();
       message = j.error ?? message;
       code = j.code;
+      // Plan limits and sign-in walls are about the account, not this call:
+      // one dialog in the shell explains them wherever they come from.
+      reportAccessError(res.status, j);
     } catch {
       /* non-JSON error */
     }

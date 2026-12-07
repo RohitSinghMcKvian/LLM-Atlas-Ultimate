@@ -1,5 +1,6 @@
 "use client";
 
+import { isAccessCode } from "@/lib/billing/access-notice";
 import * as React from "react";
 import { defaultBenchModels } from "@/lib/catalog/defaults";
 import { AnimatePresence, motion } from "framer-motion";
@@ -124,7 +125,7 @@ export function BenchClient() {
       }
     } catch (e) {
       if (e instanceof SSEHttpError) {
-        if (e.code === "key_required" || e.status === 402) setKeyModalOpen(true);
+        if (e.code === "key_required" || (e.status === 402 && !isAccessCode(e.code))) setKeyModalOpen(true);
         setRunError(e.message);
       } else if ((e as Error).name !== "AbortError")
         setRunError((e as Error).message);

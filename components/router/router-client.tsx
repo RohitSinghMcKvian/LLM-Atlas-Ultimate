@@ -1,5 +1,6 @@
 "use client";
 
+import { isAccessCode } from "@/lib/billing/access-notice";
 import * as React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -144,7 +145,7 @@ export function RouterClient() {
       const ms = Math.round(performance.now() - t0);
       setTestResult(`"${text.trim()}" · ${ms}ms`);
     } catch (e) {
-      if (e instanceof SSEHttpError && (e.code === "key_required" || e.status === 402))
+      if (e instanceof SSEHttpError && (e.code === "key_required" || (e.status === 402 && !isAccessCode(e.code))))
         setKeyModalOpen(true);
       setTestResult(
         e instanceof SSEHttpError ? e.message : (e as Error).message,
