@@ -77,13 +77,6 @@ import { listEnabledSkills } from "@/lib/skills/registry";
 import { skillsIndexBlock } from "@/lib/skills/disclosure";
 import { SkillsDialog } from "@/components/chat/skills-dialog";
 import { ChatRailMount } from "@/components/chat/chat-rail-mount";
-import {
-  autoOpen,
-  autoTab,
-  railShown as computeRailShown,
-  type OpenReason,
-  type RailTab,
-} from "@/lib/chat/rail-state";
 import { summarizeRun } from "@/lib/chat/run-model";
 import { ConnectorsDialog } from "@/components/chat/connectors-dialog";
 import { ApprovalDialog } from "@/components/chat/approval-dialog";
@@ -99,6 +92,9 @@ import { PlanPanel } from "@/components/chat/plan-panel";
 import { PluginsDialog } from "@/components/chat/plugins-dialog";
 import { GithubDialog } from "@/components/chat/github-dialog";
 import { useChatPlan } from "@/components/chat/use-chat-plan";
+import { useCompaction } from "@/components/chat/use-compaction";
+import { useChatRail } from "@/components/chat/use-chat-rail";
+import { useArtifactSheet } from "@/components/chat/use-artifact-sheet";
 import { resolveProjectContext } from "@/lib/chat/rag";
 import { lexicalEmbedder } from "@/lib/chat/embed";
 import { executeTool, toolDefsFor } from "@/lib/chat/tools";
@@ -195,18 +191,14 @@ import { toolIndexBlock } from "@/lib/tools/spec";
 import { isMcpToolName } from "@/lib/mcp/protocol";
 import { useMediaQueryLayout } from "@/lib/hooks/use-media-query";
 import { useResizableSurface, type PanelSpec } from "@/lib/hooks/use-panel-resize";
-import { useLayoutStore } from "@/lib/store/layout-store";
 import {
   CHAT_ARTIFACT,
   CHAT_CENTER_MIN,
   CHAT_HISTORY,
-  SHEET_MIN,
-  SHEET_SNAPS,
-  snapFraction,
 } from "@/lib/panels";
 import { useAtlasEvent, announce } from "@/lib/atlas-events";
 import { postSSE, SSEHttpError } from "@/lib/sse-client";
-import { clamp, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { buildEscalationPayload, stashEscalation } from "@/lib/chat/escalate";
 import { measureHealth, shouldSuggestSummarize } from "@/lib/chat/health";
 import {
@@ -216,11 +208,7 @@ import {
   keepRecentFor,
   planCompaction,
   shouldAutoCompact,
-  type FoldSummary,
 } from "@/lib/chat/compact";
-import { loadFoldSummary, saveFoldSummary } from "@/lib/chat/fold-repo";
-import { runFoldSummary } from "@/lib/chat/summarize-run";
-import { indexFoldedTurns } from "@/lib/chat/recall";
 import {
   encodeSubagentProgress,
   isSubagentTool,
@@ -416,31 +404,15 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
       return { ...p, [callId]: prior + chunk };
     });
   }, []);
-  // The last fold, for the notice strip and its undo. Only the `folded` flags
-  // are persisted; this is transient UI, so a reload simply stops offering the
-  // undo rather than showing a stale one.
-  const [foldNotice, setFoldNotice] = React.useState<{
-    count: number;
-    ids: string[];
-    auto: boolean;
-  } | null>(null);
-  /**
-   * The model-written stand-in for this conversation's folded turns.
-   *
-   * State *and* a ref: the health meter needs it to re-render, and the two async
-   * paths that build a request (`streamInto`, the repair round) run inside
-   * closures that were captured before it landed. Reading a stale one there
-   * would send the mechanical excerpt while the badge showed the real summary —
-   * the exact drift `request.ts` exists to prevent, reintroduced one level up.
-   *
-   * `applyFold` checks the fingerprint, so a summary left over from an older
-   * fold is ignored rather than trusted.
-   */
-  const [foldSummary, setFoldSummary] = React.useState<FoldSummary | null>(null);
-  const foldSummaryRef = React.useRef<FoldSummary | null>(null);
-  React.useEffect(() => {
-    foldSummaryRef.current = foldSummary;
-  }, [foldSummary]);
+  const {
+    foldNotice,
+    setFoldNotice,
+    foldSummary,
+    foldSummaryRef,
+    compactInPlace,
+    undoCompaction,
+    stopSummary,
+  } = useCompaction({ activeId, activeModelId, keyHeaders, foldMessages });
   const [atBottom, setAtBottom] = React.useState(true);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [memoryOpen, setMemoryOpen] = React.useState(false);
@@ -827,85 +799,26 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
   const railVisible = useMediaQueryLayout("(min-width: 1024px)");
   const artifactDocked = useMediaQueryLayout("(min-width: 1280px)");
 
-  const chatSheetFraction = useLayoutStore((s) => s.chatSheetFraction);
-  const setChatSheetFraction = useLayoutStore((s) => s.setChatSheetFraction);
-  const railTab = useLayoutStore((s) => s.chatRailTab);
-  const setRailTab = useLayoutStore((s) => s.setChatRailTab);
-  /**
-   * The user picked a tab during this turn, so stop moving it for them.
-   *
-   * Choreography, not surprise: the rail follows the work — a run opens Run, a
-   * finished artifact opens Preview — right up until someone disagrees, at which
-   * point their choice holds for the rest of the turn. Cleared on the next send.
-   */
-  const [pinnedTab, setPinnedTab] = React.useState(false);
-  /**
-   * The user closed the rail during this turn.
-   *
-   * Same lifecycle as `pinnedTab` and for the same reason: every auto-open below
-   * is choreography, and choreography stops the moment someone disagrees with
-   * it. Cleared at the top of `send`.
-   */
-  const [closedThisTurn, setClosedThisTurn] = React.useState(false);
-  const pickRailTab = React.useCallback(
-    (tab: RailTab) => {
-      setPinnedTab(true);
-      setRailTab(tab);
-    },
-    [setRailTab],
-  );
-
-  // Everything `lib/chat/rail-state.ts` needs to decide what the rail does. The
-  // rules themselves live there, where they can be tested — the previous ones
-  // were inline here, and the one that mattered was wrong.
-  const toolCount = messages[messages.length - 1]?.toolCalls?.length ?? 0;
-  const railSignals = React.useMemo(
-    () => ({
-      hasConversation: !!activeId,
-      artifactCount,
-      workspaceFileCount: workspaceSnap.files.length,
-      producedFileCount: blobs.length,
-      toolCallCount: toolCount,
-      streaming,
-    }),
-    [activeId, artifactCount, workspaceSnap.files.length, blobs.length, toolCount, streaming],
-  );
-  const railUser = React.useMemo(
-    () => ({ open: artifactOpen, closedThisTurn, pinnedTab }),
-    [artifactOpen, closedThisTurn, pinnedTab],
-  );
-  const artifactShown = computeRailShown(railSignals, railUser);
-
-  /**
-   * Open the rail, unless the user has closed it this turn.
-   *
-   * One function rather than three scattered `setArtifactOpen(true)` calls — the
-   * three were all artifact-gated, which is exactly why a build could run for
-   * twenty rounds with the Run panel unreachable.
-   */
-  const openRail = React.useCallback((reason: OpenReason) => {
-    void reason; // named for the reader and for future telemetry
-    setArtifactOpen(true);
-  }, []);
-
-  // Auto-open and auto-focus, both from the same rules. `buildStarting` is
-  // signalled by `streamInto` before the first stream round; the rest are
-  // observed transitions.
-  const priorArtifactCount = React.useRef(artifactCount);
-  const priorFileCount = React.useRef(workspaceSnap.files.length + blobs.length);
-  React.useEffect(() => {
-    const fileCount = workspaceSnap.files.length + blobs.length;
-    const event = {
-      artifactAppeared: artifactCount > priorArtifactCount.current,
-      filesAppeared: fileCount > priorFileCount.current,
-    };
-    priorArtifactCount.current = artifactCount;
-    priorFileCount.current = fileCount;
-
-    if (autoOpen(railSignals, railUser, event)) setArtifactOpen(true);
-    const next = autoTab(railSignals, railUser, event);
-    if (next) setRailTab(next);
-  }, [railSignals, railUser, artifactCount, workspaceSnap.files.length, blobs.length, setRailTab]);
+  const rail = useChatRail({
+    activeId,
+    artifactCount,
+    workspaceFileCount: workspaceSnap.files.length,
+    producedFileCount: blobs.length,
+    toolCallCount: messages[messages.length - 1]?.toolCalls?.length ?? 0,
+    streaming,
+    artifactOpen,
+    setArtifactOpen,
+  });
+  const {
+    railTab,
+    pickRailTab,
+    artifactShown,
+    closedThisTurn,
+    openRail,
+    markClosed,
+    resetTurn,
+    resetConversation,
+  } = rail;
 
   const chatSpecs = React.useMemo<PanelSpec[]>(
     () => [
@@ -940,88 +853,10 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
   const history = chatPanels.chatHistory;
   const artifact = chatPanels.chatArtifact;
 
-  // Mobile sheet: raw pointer events rather than framer's `drag`, which
-  // translates the element. We need the box to *grow*, otherwise the artifact
-  // just slides off the bottom of the screen instead of revealing more of
-  // itself. Enter/exit stays with framer.
-  const sheetRef = React.useRef<HTMLDivElement>(null);
-  const sheetDrag = React.useRef<{
-    startY: number;
-    startPx: number;
-    fraction: number;
-    velocity: number;
-    lastY: number;
-    lastT: number;
-  } | null>(null);
-
-  const sheetGrabberProps: React.HTMLAttributes<HTMLDivElement> & { tabIndex: number } = {
-    role: "separator",
-    tabIndex: 0,
-    "aria-orientation": "horizontal",
-    "aria-label": "Resize artifact sheet",
-    "aria-controls": artifact.id,
-    onPointerDown: (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      sheetDrag.current = {
-        startY: e.clientY,
-        startPx: sheetRef.current?.offsetHeight ?? 0,
-        fraction: chatSheetFraction,
-        velocity: 0,
-        lastY: e.clientY,
-        lastT: performance.now(),
-      };
-      document.body.classList.add("atlas-resizing-y");
-      document.body.setAttribute("data-atlas-resizing", "");
-    },
-    onPointerMove: (e) => {
-      const d = sheetDrag.current;
-      if (!d) return;
-      const vh = window.innerHeight;
-      // Dragging up (negative delta) makes the sheet taller.
-      const px = clamp(d.startPx - (e.clientY - d.startY), vh * 0.2, vh * 0.92);
-      const now = performance.now();
-      d.velocity = ((e.clientY - d.lastY) / Math.max(1, now - d.lastT)) * 1000;
-      d.lastY = e.clientY;
-      d.lastT = now;
-      d.fraction = px / vh;
-      if (sheetRef.current) sheetRef.current.style.height = `${Math.round(px)}px`;
-    },
-    onPointerUp: () => {
-      const d = sheetDrag.current;
-      sheetDrag.current = null;
-      document.body.classList.remove("atlas-resizing-y");
-      document.body.removeAttribute("data-atlas-resizing");
-      if (!d) return;
-
-      // Flung down from the lowest stop, or dragged under it: close instead of
-      // leaving a sliver of sheet on screen.
-      if (d.fraction < SHEET_MIN || (d.velocity > 500 && d.fraction <= SHEET_SNAPS[0])) {
-        setArtifactOpen(false);
-        return;
-      }
-      const snapped = snapFraction(d.fraction, SHEET_SNAPS, d.velocity);
-      // Write the target before the state lands so the CSS transition animates
-      // from where the finger left off rather than jumping a frame first.
-      if (sheetRef.current) {
-        sheetRef.current.style.height = `${(snapped * 100).toFixed(2)}dvh`;
-      }
-      setChatSheetFraction(snapped);
-    },
-    onKeyDown: (e) => {
-      const idx = SHEET_SNAPS.indexOf(snapFraction(chatSheetFraction, SHEET_SNAPS, 0));
-      const next =
-        e.key === "ArrowUp" ? idx + 1 : e.key === "ArrowDown" ? idx - 1 : null;
-      if (next === null) return;
-      e.preventDefault();
-      if (next < 0) {
-        setArtifactOpen(false);
-        return;
-      }
-      setChatSheetFraction(SHEET_SNAPS[Math.min(next, SHEET_SNAPS.length - 1)]);
-    },
-  };
+  const { sheetRef, chatSheetFraction, sheetGrabberProps } = useArtifactSheet({
+    panelId: artifact.id,
+    onClose: () => setArtifactOpen(false),
+  });
 
   // Capture phase and stopped there, so a composer or Monaco-style editable
   // never sees the chord. Held in a ref so the listener registers once.
@@ -1196,40 +1031,16 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
    * each is already re-read by its own `activeId`-keyed effect.
    */
   React.useEffect(() => {
-    priorArtifactCount.current = 0;
-    priorFileCount.current = 0;
+    resetConversation();
     setRunMeters(EMPTY_RUN_METERS);
     setRunClock({ startedAt: 0, elapsedMs: 0 });
     setToolProgress({});
-    setPinnedTab(false);
-    setClosedThisTurn(false);
     setSelectedPath(null);
-    setFoldNotice(null);
-    setFoldSummary(null);
     setResearchProgress(null);
     setAutoBuildTurn(null);
     setRepair(null);
-  }, [activeId]);
+  }, [activeId, resetConversation]);
 
-  /**
-   * Read back this conversation's stored fold summary.
-   *
-   * Declared after the reset block so it runs second on an `activeId` change:
-   * cleared, then loaded. Without the clear, conversation B would send A's
-   * summary for as long as the read took — and `applyFold`'s fingerprint check
-   * would not catch it, because a fingerprint only proves which *fold* a summary
-   * describes, not which conversation.
-   */
-  React.useEffect(() => {
-    if (!activeId || !isEnabled("longContext")) return;
-    let cancelled = false;
-    void loadFoldSummary(activeId).then((s) => {
-      if (!cancelled && useChatStore.getState().activeId === activeId) setFoldSummary(s);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeId]);
 
   // Hand the artifact's own runtime errors back to the model. The text comes
   // from model-generated code, so `formatArtifactErrors` labels it as data.
@@ -1466,8 +1277,8 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     setArtifactOpen(false);
     // Closing is a decision, and it has to outlast the next tool call — every
     // auto-open below would otherwise reopen it within the second.
-    setClosedThisTurn(true);
-  }, []);
+    markClosed();
+  }, [markClosed]);
   const handleOpenWorkspaceFile = React.useCallback((path: string) => {
     const rel = toRelativePath(path);
     // Only files that also exist as artifacts have a preview to open.
@@ -3016,8 +2827,7 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     // Abandon any summariser still running from the previous fold. `runSummaryJob`
     // clears this again before it starts, so the fold *this* send may trigger a
     // few lines below is unaffected.
-    summaryStopRef.current = true;
-    summaryAbortRef.current?.abort();
+    stopSummary();
 
     // The one-time consent gate for auto-build.
     //
@@ -3059,8 +2869,7 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     // A new turn hands the rail back to the choreography. Both of these are
     // corrections to *this* turn's guess, not standing preferences — the
     // standing preference is the persisted tab.
-    setPinnedTab(false);
-    setClosedThisTurn(false);
+    resetTurn();
 
     await ensureConversation(text || atts[0]?.name || "New chat", activeModelId, pendingProjectId);
     setPendingProjectId(null);
@@ -3188,8 +2997,7 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     // And the fold summariser, for the same reason: it is a model call the user
     // did not ask for, running after the turn that triggered it has ended. Stop
     // has to mean nothing is still spending.
-    summaryStopRef.current = true;
-    summaryAbortRef.current?.abort();
+    stopSummary();
     setStreaming(false);
   }
 
@@ -3218,131 +3026,6 @@ export function ChatClient({ initialModelId }: { initialModelId?: string }) {
     stashEscalation(payload);
     window.location.href = `/code?escalation=${payload.id}`;
   }
-
-  /**
-   * Compact this conversation in place.
-   *
-   * The old behaviour opened a NEW conversation and pasted a lossy summary into
-   * the composer. Artifacts, versions and the workspace are all keyed by
-   * conversation id, so the one action offered for a thread that had grown too
-   * long was the one guaranteed to abandon everything it had built. Now the id
-   * never changes: earlier turns are marked `folded`, stop being sent, and stay
-   * in the transcript behind a disclosure.
-   */
-  const compactingRef = React.useRef(false);
-
-  /**
-   * After a fold: index the folded turns, then have the model write a summary.
-   *
-   * Deliberately **not awaited** by its caller. The fold happens on the send
-   * path, and a summarisation is a whole model round trip — awaiting it would
-   * hold the user's message at the composer for several seconds to improve a
-   * request that has not been built yet. The fold's own persisted write is
-   * awaited, because that one is a single batched put and everything after it
-   * depends on it.
-   *
-   * Every ceiling lives in `runFoldSummary`, where it is unit-tested: one
-   * attempt, $0.05 checked before the call, abandoned at every boundary if the
-   * user has moved on. This supplies only the four effects.
-   */
-  const summaryAbortRef = React.useRef<AbortController | null>(null);
-  const summaryStopRef = React.useRef(false);
-  const runSummaryJob = React.useCallback(
-    async (conversationId: string, modelId: string) => {
-      summaryStopRef.current = false;
-      const ctrl = new AbortController();
-      summaryAbortRef.current = ctrl;
-      const out = await runFoldSummary(
-        { conversationId, model: modelId, messages: useChatStore.getState().messages },
-        {
-          // One plain completion: no tools, no reasoning effort, nothing written
-          // into the transcript. Same shape as `draftPlan`.
-          complete: async (system, user) => {
-            let raw = "";
-            let failed = false;
-            for await (const ev of postSSE<WireEvent>(
-              "/api/v1/router/chat",
-              {
-                modelId,
-                messages: [
-                  { role: "system", content: system },
-                  { role: "user", content: user },
-                ],
-              },
-              ctrl.signal,
-              keyHeaders,
-            )) {
-              if (ev.type === "delta") raw += ev.text;
-              else if (ev.type === "error") failed = true;
-            }
-            if (failed) throw new Error("summary call failed");
-            return raw;
-          },
-          // The conversation's own model, priced at its own rate. BYOK means
-          // there is no other key we can assume works, and quietly routing
-          // someone's conversation elsewhere to save a cent is a surprise.
-          estimateUsd: (inputChars, outputChars) =>
-            messageCostUsd(modelId, Math.ceil(inputChars / 4), Math.ceil(outputChars / 4)),
-          save: saveFoldSummary,
-          index: (msgs) => indexFoldedTurns(conversationId, msgs, lexicalEmbedder),
-          shouldStop: () =>
-            summaryStopRef.current ||
-            ctrl.signal.aborted ||
-            useChatStore.getState().activeId !== conversationId,
-        },
-      );
-      if (out.summary && useChatStore.getState().activeId === conversationId) {
-        setFoldSummary(out.summary);
-      }
-    },
-    [keyHeaders],
-  );
-
-  const compactInPlace = React.useCallback(
-    async (auto = false) => {
-      if (compactingRef.current) return false;
-      const current = useChatStore.getState().messages;
-      // What the fold keeps is the model's business too. Unlike a trimmed tool
-      // result, a folded turn cannot be re-fetched — only recalled through a
-      // lossy index — so keeping eight of them on a model with room for forty is
-      // the more expensive mistake of the two.
-      const plan = planCompaction(current, keepRecentFor(getModelById(activeModelId)?.contextWindow));
-      if (!plan) return false;
-      compactingRef.current = true;
-      try {
-        // One batched, persisted write. This was a loop over the in-memory
-        // `patchMessage`, which is why a compacted thread un-compacted itself
-        // on reload and immediately re-triggered the same auto-fold.
-        await foldMessages(plan.foldIds, true);
-        setFoldNotice({ count: plan.foldedCount, ids: plan.foldIds, auto });
-        // A summary written for the previous, smaller fold is stale the instant
-        // this lands. `applyFold` would ignore it on the fingerprint anyway;
-        // dropping it here means the meter agrees with the wire in the seconds
-        // before the replacement arrives.
-        setFoldSummary(null);
-        const conversationId = useChatStore.getState().activeId;
-        if (conversationId && isEnabled("longContext")) {
-          void runSummaryJob(conversationId, useUIStore.getState().activeModelId);
-        }
-        return true;
-      } finally {
-        compactingRef.current = false;
-      }
-    },
-    [foldMessages, runSummaryJob],
-  );
-
-  /** One-click undo, so an automatic fold is never a decision the user is stuck with. */
-  const undoCompaction = React.useCallback(async () => {
-    if (!foldNotice) return;
-    // Order matters: stop the summariser before unfolding, or it finishes and
-    // writes a summary of turns that are back in the conversation.
-    summaryStopRef.current = true;
-    summaryAbortRef.current?.abort();
-    await foldMessages(foldNotice.ids, false);
-    setFoldNotice(null);
-    setFoldSummary(null);
-  }, [foldNotice, foldMessages]);
 
   const model = getModelById(activeModelId);
   const empty = messages.length === 0;
