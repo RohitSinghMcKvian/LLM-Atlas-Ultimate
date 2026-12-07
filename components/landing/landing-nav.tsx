@@ -14,6 +14,7 @@ import {
   PopoverContent,
 } from "@/components/ui/popover";
 import { MODULE_GROUPS, modulesByGroup } from "@/lib/modules";
+import { pricingPageEnabled } from "@/lib/billing/plans";
 import { cn } from "@/lib/utils";
 
 export function LandingNav() {
@@ -88,6 +89,14 @@ export function LandingNav() {
           >
             Docs
           </Link>
+          {pricingPageEnabled() && (
+            <Link
+              href="/pricing"
+              className="rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              Pricing
+            </Link>
+          )}
         </nav>
 
         <div className="ml-auto flex items-center gap-2">
@@ -157,6 +166,13 @@ export function LandingNav() {
               ))}
             </div>
             <div className="mt-4 space-y-2">
+              {pricingPageEnabled() && (
+                <Button asChild variant="ghost" size="lg" className="w-full">
+                  <Link href="/pricing" onClick={() => setMobileOpen(false)}>
+                    Pricing
+                  </Link>
+                </Button>
+              )}
               <Button asChild variant="primary" size="lg" className="w-full">
                 <Link href="/chat" onClick={() => setMobileOpen(false)}>
                   Open the Workspace <ArrowRight className="size-4" />
