@@ -84,6 +84,7 @@ export interface ActivityInput {
 /** Past-tense names for the built-in tools. Unknown names fall back to the raw id. */
 const TOOL_LABELS: Record<string, string> = {
   web_search: "Searched the web",
+  web_fetch: "Read a web page",
   search_past_chats: "Searched past chats",
   memory: "Used memory",
   skill: "Loaded a skill",

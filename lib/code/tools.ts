@@ -19,6 +19,7 @@ import {
   type GrepOutputMode,
   type SearchFile,
 } from "./search";
+import { fetchPage, formatPageForModel, FETCH_MAX_CHARS } from "@/lib/web/fetch";
 
 export interface ChangeRecord {
   id: string;
@@ -110,6 +111,22 @@ export const AGENT_TOOLS: ToolDef[] = [
           path: { type: "string", description: "Directory to search under (default: whole workspace)." },
         },
         required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "web_fetch",
+      description:
+        "Fetch a public web page (docs, changelog, API reference, an issue) and return its readable text. Private and local addresses are refused.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Absolute http(s) URL." },
+          max_chars: { type: "number", description: `Max characters returned (default 20000, max ${FETCH_MAX_CHARS}).` },
+        },
+        required: ["url"],
       },
     },
   },
@@ -222,7 +239,7 @@ export const SUBAGENT_TOOL: ToolDef = {
   },
 };
 
-const READONLY_NAMES = new Set(["list_files", "read_file", "grep", "glob"]);
+const READONLY_NAMES = new Set(["list_files", "read_file", "grep", "glob", "web_fetch"]);
 
 /** Read-only subset — plan mode and subagents run with these. */
 export const READONLY_TOOLS: ToolDef[] = AGENT_TOOLS.filter((t) =>
@@ -351,6 +368,17 @@ export async function executeTool(
         return {
           result: res.truncated ? `${body}\n… (${res.total} total; narrow the pattern)` : body,
           display: `${res.total} file${res.total === 1 ? "" : "s"}`,
+        };
+      }
+
+      case "web_fetch": {
+        const url = String(args.url ?? "").trim();
+        if (!url) throw new Error("url is required");
+        const { page, error } = await fetchPage(url, num(args.max_chars));
+        if (!page) return { result: `Could not fetch ${url}: ${error ?? "unknown error"}`, isError: true, display: "fetch failed" };
+        return {
+          result: formatPageForModel(page),
+          display: `${page.title || page.finalUrl} (${fmtBytes(page.text.length)})`,
         };
       }
 

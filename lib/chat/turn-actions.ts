@@ -53,6 +53,7 @@ export const ACTIONS_BUDGET: ActionsBudget = {
 /** Past-tense verbs, matching the Run panel's own vocabulary. */
 const VERBS: Record<string, string> = {
   web_search: "searched",
+  web_fetch: "read",
   search_past_chats: "searched past chats for",
   recall_context: "recalled",
   memory: "used memory",
